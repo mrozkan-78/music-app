@@ -1,0 +1,533 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { theme } from '../../constants/theme';
+import { useAuth } from '../../context/AuthContext';
+import { usePlayer } from '../../context/PlayerContext';
+
+function getInitials(name?: string | null, email?: string | null): string {
+  const source = (name?.trim() || email?.trim() || 'M').toUpperCase();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`;
+  }
+  return source.slice(0, 2);
+}
+
+export default function ProfileScreen() {
+  const { user, profile, isLoading, signOut, updateProfile } = useAuth();
+  const { songs, favoriteIds } = usePlayer();
+
+  const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [bio, setBio] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setFullName(profile?.full_name ?? '');
+    setUsername(profile?.username ?? '');
+    setBio(profile?.bio ?? '');
+  }, [profile]);
+
+  const handleSave = async () => {
+    setFeedback(null);
+    setSaving(true);
+    const { error } = await updateProfile({
+      full_name: fullName,
+      username,
+      bio,
+    });
+    setSaving(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: error });
+      return;
+    }
+
+    setFeedback({ type: 'success', text: 'Profil bilgilerin kaydedildi.' });
+  };
+
+  const handleSignOut = async () => {
+    setFeedback(null);
+    setSigningOut(true);
+    const { error } = await signOut();
+    setSigningOut(false);
+    if (error) {
+      setFeedback({ type: 'error', text: error });
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['top']}>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color={theme.colors.accent} />
+          <Text style={styles.loadingText}>Oturum kontrol ediliyor...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+      >
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <Text style={styles.pageTitle}>Profil</Text>
+
+          {!user ? (
+            <View style={styles.guestCard}>
+              <View style={styles.guestIconWrap}>
+                <Ionicons
+                  name="person-outline"
+                  size={30}
+                  color={theme.colors.accent}
+                />
+              </View>
+              <Text style={styles.guestTitle}>Hesabına Bağlan</Text>
+              <Text style={styles.guestSubtitle}>
+                Giriş yaparak veya kayıt olarak profilini Supabase üzerinde
+                sakla; oturumun cihazında kalıcı olarak açık kalsın.
+              </Text>
+
+              <View style={styles.guestActions}>
+                <Pressable
+                  onPress={() => router.push('/(auth)/login')}
+                  style={({ pressed }) => [
+                    styles.primaryBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.primaryBtnText}>Giriş Yap</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => router.push('/(auth)/register')}
+                  style={({ pressed }) => [
+                    styles.secondaryBtn,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.secondaryBtnText}>Kayıt Ol</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <>
+              <View style={styles.userCard}>
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>
+                    {getInitials(profile?.full_name, user.email)}
+                  </Text>
+                </View>
+
+                <View style={styles.userInfo}>
+                  <Text numberOfLines={1} style={styles.userName}>
+                    {profile?.full_name || 'Müzik Sever'}
+                  </Text>
+                  <Text numberOfLines={1} style={styles.userEmail}>
+                    {user.email}
+                  </Text>
+                  {profile?.username ? (
+                    <Text style={styles.userHandle}>@{profile.username}</Text>
+                  ) : null}
+                </View>
+              </View>
+
+              <View style={styles.statsRow}>
+                <View style={styles.statBox}>
+                  <Text style={styles.statNumber}>{favoriteIds.size}</Text>
+                  <Text style={styles.statLabel}>Beğenilen</Text>
+                </View>
+                <View style={styles.statBox}>
+                  <Text style={styles.statNumber}>{songs.length}</Text>
+                  <Text style={styles.statLabel}>Toplam Şarkı</Text>
+                </View>
+              </View>
+
+              <View style={styles.formCard}>
+                <Text style={styles.sectionTitle}>Profili Düzenle</Text>
+
+                {feedback ? (
+                  <View
+                    style={[
+                      styles.feedbackBox,
+                      feedback.type === 'error'
+                        ? styles.feedbackError
+                        : styles.feedbackSuccess,
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        feedback.type === 'error'
+                          ? 'alert-circle-outline'
+                          : 'checkmark-circle-outline'
+                      }
+                      size={17}
+                      color={
+                        feedback.type === 'error'
+                          ? theme.colors.danger
+                          : theme.colors.accent
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.feedbackText,
+                        feedback.type === 'error'
+                          ? styles.feedbackErrorText
+                          : styles.feedbackSuccessText,
+                      ]}
+                    >
+                      {feedback.text}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={styles.field}>
+                  <Text style={styles.label}>Ad Soyad</Text>
+                  <TextInput
+                    value={fullName}
+                    onChangeText={setFullName}
+                    placeholder="Adın ve soyadın"
+                    placeholderTextColor={theme.colors.textMuted}
+                    style={styles.input}
+                  />
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={styles.label}>Kullanıcı Adı</Text>
+                  <TextInput
+                    value={username}
+                    onChangeText={setUsername}
+                    placeholder="en az 3 karakter"
+                    placeholderTextColor={theme.colors.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={styles.input}
+                  />
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={styles.label}>Biyografi</Text>
+                  <TextInput
+                    value={bio}
+                    onChangeText={setBio}
+                    placeholder="Favori müzik türlerinden kısaca bahset..."
+                    placeholderTextColor={theme.colors.textMuted}
+                    multiline
+                    numberOfLines={3}
+                    style={[styles.input, styles.bioInput]}
+                  />
+                </View>
+
+                <Pressable
+                  onPress={handleSave}
+                  disabled={saving}
+                  style={({ pressed }) => [
+                    styles.primaryBtn,
+                    (pressed || saving) && styles.pressed,
+                  ]}
+                >
+                  {saving ? (
+                    <ActivityIndicator color={theme.colors.background} />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Değişiklikleri Kaydet</Text>
+                  )}
+                </Pressable>
+              </View>
+
+              <Pressable
+                onPress={handleSignOut}
+                disabled={signingOut}
+                style={({ pressed }) => [
+                  styles.signOutBtn,
+                  (pressed || signingOut) && styles.pressed,
+                ]}
+              >
+                {signingOut ? (
+                  <ActivityIndicator color={theme.colors.danger} />
+                ) : (
+                  <>
+                    <Ionicons
+                      name="log-out-outline"
+                      size={18}
+                      color={theme.colors.danger}
+                    />
+                    <Text style={styles.signOutText}>Çıkış Yap</Text>
+                  </>
+                )}
+              </Pressable>
+            </>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: theme.colors.background,
+  },
+  flex: {
+    flex: 1,
+  },
+  centered: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  loadingText: {
+    fontSize: theme.typography.caption,
+    color: theme.colors.textSecondary,
+  },
+  content: {
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.md,
+    paddingBottom: theme.spacing.xl,
+  },
+  pageTitle: {
+    fontSize: theme.typography.title,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+    letterSpacing: -0.5,
+    marginBottom: theme.spacing.lg,
+  },
+  guestCard: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    padding: theme.spacing.lg,
+    alignItems: 'center',
+  },
+  guestIconWrap: {
+    width: 60,
+    height: 60,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: theme.spacing.md,
+  },
+  guestTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  guestSubtitle: {
+    marginTop: 8,
+    fontSize: theme.typography.caption,
+    color: theme.colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  guestActions: {
+    width: '100%',
+    gap: 10,
+    marginTop: theme.spacing.lg,
+  },
+  userCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    padding: theme.spacing.md,
+    marginBottom: theme.spacing.md,
+  },
+  avatar: {
+    width: 56,
+    height: 56,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(34, 197, 94, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: theme.colors.accent,
+  },
+  userInfo: {
+    flex: 1,
+    marginLeft: 14,
+  },
+  userName: {
+    fontSize: 17,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  userEmail: {
+    marginTop: 2,
+    fontSize: theme.typography.caption,
+    color: theme.colors.textSecondary,
+  },
+  userHandle: {
+    marginTop: 3,
+    fontSize: 12,
+    color: theme.colors.accent,
+    fontWeight: '500',
+  },
+  statsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: theme.spacing.lg,
+  },
+  statBox: {
+    flex: 1,
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  statNumber: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  statLabel: {
+    marginTop: 2,
+    fontSize: theme.typography.micro,
+    color: theme.colors.textSecondary,
+  },
+  formCard: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    padding: theme.spacing.md,
+    gap: 12,
+    marginBottom: theme.spacing.md,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  feedbackBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: theme.radius.sm,
+    borderWidth: 1,
+    padding: 10,
+  },
+  feedbackError: {
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  feedbackSuccess: {
+    backgroundColor: theme.colors.accentSoft,
+    borderColor: 'rgba(34, 197, 94, 0.35)',
+  },
+  feedbackText: {
+    flex: 1,
+    fontSize: theme.typography.caption,
+  },
+  feedbackErrorText: {
+    color: '#FCA5A5',
+  },
+  feedbackSuccessText: {
+    color: '#86EFAC',
+  },
+  field: {
+    gap: 6,
+  },
+  label: {
+    fontSize: theme.typography.caption,
+    color: theme.colors.textSecondary,
+  },
+  input: {
+    minHeight: 44,
+    backgroundColor: theme.colors.background,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: theme.typography.body,
+    color: theme.colors.textPrimary,
+  },
+  bioInput: {
+    minHeight: 80,
+    textAlignVertical: 'top',
+  },
+  primaryBtn: {
+    height: 46,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  primaryBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: theme.colors.background,
+  },
+  secondaryBtn: {
+    height: 46,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  signOutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: theme.radius.md,
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.28)',
+  },
+  signOutText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: theme.colors.danger,
+  },
+  pressed: {
+    opacity: 0.72,
+  },
+});
