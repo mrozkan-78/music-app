@@ -24,12 +24,23 @@ export const supabase = createClient(supabaseUrl, supabasePublishableKey, {
   },
 });
 
+const globalForSupabase = globalThis as typeof globalThis & {
+  __musicAppStateListenerRegistered?: boolean;
+};
+
 if (Platform.OS !== 'web') {
-  AppState.addEventListener('change', (state) => {
-    if (state === 'active') {
-      supabase.auth.startAutoRefresh();
-    } else {
-      supabase.auth.stopAutoRefresh();
-    }
-  });
+  if (AppState.currentState === 'active') {
+    supabase.auth.startAutoRefresh();
+  }
+
+  if (!globalForSupabase.__musicAppStateListenerRegistered) {
+    globalForSupabase.__musicAppStateListenerRegistered = true;
+    AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        supabase.auth.startAutoRefresh();
+      } else {
+        supabase.auth.stopAutoRefresh();
+      }
+    });
+  }
 }

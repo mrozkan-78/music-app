@@ -4,8 +4,11 @@ export interface DbSongRow {
   id: string;
   title: string;
   artist: string;
+  album?: string | null;
+  track_number?: number | null;
   audio_url: string;
   cover_url: string | null;
+  lyrics?: string | null;
   created_at: string;
 }
 
@@ -40,8 +43,11 @@ export function mapDbSongRow(row: DbSongRow, index: number): Song {
     id: row.id,
     title: row.title,
     artist: row.artist,
+    album: row.album ?? null,
+    trackNumber: row.track_number ?? null,
     audioUrl: row.audio_url,
     coverUrl: row.cover_url,
+    ...(row.lyrics !== undefined ? { lyrics: row.lyrics } : {}),
     createdAt: row.created_at,
     coverBg: palette.coverBg,
     coverAccent: palette.coverAccent,

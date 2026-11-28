@@ -12,6 +12,7 @@ A minimal music app built with React Native (Expo, Expo Router) and Supabase. Wo
 4. Database and storage: `songs`, `favorites` tables, public `songs` storage bucket, Row Level Security enabled.
 5. Real data instead of mock data; search connected to `songs`; Library shows favorites from `favorites`.
 6. Playlists (`playlists`, `playlist_songs`), full-screen "Now Playing" player (seek by dragging, shuffle, repeat), and a polish pass (loading, error and empty states, validation messages, icon and splash).
+7. Session persistence & password recovery: decoupled `onAuthStateChange` from DB queries, singleton `AppState` auto-refresh in `src/lib/supabase.ts`, automatic `expo-secure-store` refresh-token session recovery on Expo Go reloads, one-tap saved account cards ("Bu hesapla devam et", metadata in AsyncStorage, refresh token only in SecureStore, local sign-out vs full device sign-out), and link-based forgot-password flow (`Linking.createURL('reset-password')`, 60s resend cooldown, cold-start & foreground deep link handling for implicit/PKCE, and dedicated `/reset-password` screen).
 
 ## Backend
 
@@ -29,6 +30,6 @@ A minimal music app built with React Native (Expo, Expo Router) and Supabase. Wo
 
 ## Known gaps and ideas for next steps
 
-- Not yet done: forgot-password flow; Leaked Password Protection is off in Supabase (check plan availability); drag-seek and background playback were not tested on a real device in every case.
+- Not yet done: Leaked Password Protection is off in Supabase (check plan availability); Custom SMTP kurulunca kod yöntemi ve Türkçe şablonlar; drag-seek and background playback were not tested on a real device in every case.
 - Ideas: English README with screenshots, an admin-style upload flow, lock-screen controls, replacing test tracks with royalty-free ones before the repo goes public.
 - The developer was about to push this version to GitHub (private first). Do not change the project while that is going on unless asked.

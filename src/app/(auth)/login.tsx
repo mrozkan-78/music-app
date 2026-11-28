@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -15,17 +15,54 @@ import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { theme } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
+import { maskEmail, SavedAccount } from '../../utils/savedAccounts';
 import { validateEmail, validatePassword } from '../../utils/validation';
 
+function getAccountInitials(account: SavedAccount): string {
+  const source = (account.fullName?.trim() || account.email || 'M').toUpperCase();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`;
+  return source.slice(0, 2);
+}
+
 export default function LoginScreen() {
-  const { signIn } = useAuth();
+  const {
+    signIn,
+    savedAccounts,
+    signInWithSavedAccount,
+    removeSavedAccount,
+  } = useAuth();
+  const passwordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [quickSigningId, setQuickSigningId] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleQuickSignIn = async (account: SavedAccount) => {
+    setErrorMessage(null);
+    setEmailError(null);
+    setPasswordError(null);
+    setQuickSigningId(account.userId);
+
+    const { error, requiresPassword } = await signInWithSavedAccount(account);
+    setQuickSigningId(null);
+
+    if (error) {
+      setErrorMessage(error);
+      if (requiresPassword) {
+        setEmail(account.email);
+        setPassword('');
+        setTimeout(() => passwordInputRef.current?.focus(), 100);
+      }
+      return;
+    }
+
+    router.replace('/(tabs)/profile');
+  };
 
   const handleLogin = async () => {
     setErrorMessage(null);
@@ -128,6 +165,7 @@ export default function LoginScreen() {
                 ]}
               >
                 <TextInput
+                  ref={passwordInputRef}
                   value={password}
                   onChangeText={(text) => {
                     setPassword(text);
@@ -155,14 +193,23 @@ export default function LoginScreen() {
               {passwordError ? (
                 <Text style={styles.fieldError}>{passwordError}</Text>
               ) : null}
+
+              <Pressable
+                onPress={() => router.push('/(auth)/forgot-password')}
+                hitSlop={8}
+                style={styles.forgotWrap}
+              >
+                <Text style={styles.forgotText}>Şifremi unuttum</Text>
+              </Pressable>
             </View>
 
             <Pressable
               onPress={() => void handleLogin()}
-              disabled={submitting}
+              disabled={submitting || quickSigningId !== null}
               style={({ pressed }) => [
                 styles.primaryBtn,
-                (pressed || submitting) && styles.btnDisabled,
+                (pressed || submitting || quickSigningId !== null) &&
+                  styles.btnDisabled,
               ]}
             >
               {submitting ? (
@@ -172,6 +219,74 @@ export default function LoginScreen() {
               )}
             </Pressable>
           </View>
+
+          {savedAccounts.length > 0 ? (
+            <View style={styles.savedSection}>
+              <Text style={styles.savedTitle}>Bu hesapla devam et</Text>
+              <View style={styles.savedList}>
+                {savedAccounts.map((account) => {
+                  const isBusy = quickSigningId === account.userId;
+                  return (
+                    <View key={account.userId} style={styles.savedCard}>
+                      <Pressable
+                        onPress={() => void handleQuickSignIn(account)}
+                        disabled={submitting || quickSigningId !== null}
+                        style={({ pressed }) => [
+                          styles.savedCardMain,
+                          pressed && styles.btnDisabled,
+                        ]}
+                      >
+                        <View style={styles.savedAvatar}>
+                          <Text style={styles.savedAvatarText}>
+                            {getAccountInitials(account)}
+                          </Text>
+                        </View>
+                        <View style={styles.savedMeta}>
+                          <Text numberOfLines={1} style={styles.savedName}>
+                            {account.fullName || 'Kayıtlı Hesap'}
+                          </Text>
+                          <Text numberOfLines={1} style={styles.savedEmail}>
+                            {maskEmail(account.email)}
+                          </Text>
+                        </View>
+                        {isBusy ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={theme.colors.accent}
+                          />
+                        ) : (
+                          <Ionicons
+                            name="chevron-forward"
+                            size={18}
+                            color={theme.colors.textMuted}
+                          />
+                        )}
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => void removeSavedAccount(account.userId)}
+                        disabled={submitting || quickSigningId !== null}
+                        hitSlop={8}
+                        style={({ pressed }) => [
+                          styles.removeAccountBtn,
+                          pressed && styles.btnDisabled,
+                        ]}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={14}
+                          color={theme.colors.textSecondary}
+                        />
+                        <Text style={styles.removeAccountText}>
+                          Bu cihazdan kaldır
+                        </Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
 
           <View style={styles.footer}>
             <Text style={styles.footerText}>Henüz hesabın yok mu?</Text>
@@ -327,5 +442,83 @@ const styles = StyleSheet.create({
     fontSize: theme.typography.caption,
     fontWeight: '600',
     color: theme.colors.accent,
+  },
+  forgotWrap: {
+    alignSelf: 'flex-end',
+    marginTop: 2,
+  },
+  forgotText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.accent,
+  },
+  savedSection: {
+    marginTop: 26,
+    gap: 10,
+  },
+  savedTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.textSecondary,
+    letterSpacing: 0.2,
+  },
+  savedList: {
+    gap: 10,
+  },
+  savedCard: {
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    overflow: 'hidden',
+  },
+  savedCardMain: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    gap: 12,
+  },
+  savedAvatar: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: theme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(34, 197, 94, 0.40)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  savedAvatarText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: theme.colors.accent,
+  },
+  savedMeta: {
+    flex: 1,
+  },
+  savedName: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  savedEmail: {
+    marginTop: 2,
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+  },
+  removeAccountBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.borderSubtle,
+    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+  },
+  removeAccountText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: theme.colors.textSecondary,
   },
 });

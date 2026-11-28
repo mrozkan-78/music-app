@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -15,24 +15,43 @@ import { FeaturedSkeleton, SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
 import { theme } from '../../constants/theme';
+import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 
 function getGreeting(): string {
   const hour = new Date().getHours();
-  if (hour < 12) return 'Günaydın';
-  if (hour < 18) return 'İyi günler';
-  return 'İyi akşamlar';
+  if (hour >= 5 && hour < 12) return 'Günaydın';
+  if (hour >= 12 && hour < 18) return 'İyi günler';
+  if (hour >= 18 && hour < 23) return 'İyi akşamlar';
+  return 'İyi geceler';
 }
 
 export default function HomeScreen() {
+  const { user } = useAuth();
   const {
     songs,
     songsLoading,
     songsError,
     refreshSongs,
+    recentlyPlayedSongs,
+    topPlayedSongs,
+    historyLoading,
+    refreshHistory,
     playSong,
     currentSong,
   } = usePlayer();
+
+  const newlyAddedSongs = useMemo(() => {
+    return [...songs].sort((a, b) => {
+      const aTime = a.createdAt ? Date.parse(a.createdAt) : 0;
+      const bTime = b.createdAt ? Date.parse(b.createdAt) : 0;
+      return bTime - aTime;
+    });
+  }, [songs]);
+
+  const handleRefresh = () => {
+    void Promise.all([refreshSongs(), refreshHistory()]);
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -41,8 +60,8 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={songsLoading && songs.length > 0}
-            onRefresh={() => void refreshSongs()}
+            refreshing={(songsLoading && songs.length > 0) || historyLoading}
+            onRefresh={handleRefresh}
             tintColor={theme.colors.accent}
           />
         }
@@ -55,7 +74,7 @@ export default function HomeScreen() {
         {songsLoading && songs.length === 0 ? (
           <>
             <View style={styles.section}>
-              <SectionHeader title="Öne Çıkanlar" subtitle="Yükleniyor..." />
+              <SectionHeader title="Yeni eklenenler" subtitle="Yükleniyor..." />
               <FeaturedSkeleton count={3} />
             </View>
             <View style={styles.section}>
@@ -69,7 +88,7 @@ export default function HomeScreen() {
             title="Bağlantı Sorunu"
             subtitle={songsError}
             actionLabel="Tekrar dene"
-            onAction={() => void refreshSongs()}
+            onAction={handleRefresh}
             tone="error"
           />
         ) : songs.length === 0 ? (
@@ -78,25 +97,128 @@ export default function HomeScreen() {
             title="Katalog henüz boş"
             subtitle="Şu an listelenecek şarkı bulunmuyor. Aşağı çekerek yenileyebilirsin."
             actionLabel="Yenile"
-            onAction={() => void refreshSongs()}
+            onAction={handleRefresh}
           />
         ) : (
           <>
+            {user && recentlyPlayedSongs.length > 0 ? (
+              <View style={styles.section}>
+                <SectionHeader
+                  title="Son çalınanlar"
+                  subtitle={`${recentlyPlayedSongs.length} parça`}
+                />
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.horizontalList}
+                >
+                  {recentlyPlayedSongs.map((song) => {
+                    const isCurrent = currentSong?.id === song.id;
+                    return (
+                      <Pressable
+                        key={`recent-${song.id}`}
+                        onPress={() => playSong(song)}
+                        style={({ pressed }) => [
+                          styles.card,
+                          pressed && styles.cardPressed,
+                        ]}
+                      >
+                        <CoverArt
+                          backgroundColor={song.coverBg}
+                          accentColor={song.coverAccent}
+                          coverUrl={song.coverUrl}
+                          icon={song.icon}
+                          size={128}
+                          borderRadius={theme.radius.md}
+                          isActive={isCurrent}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.cardTitle,
+                            isCurrent && styles.accentText,
+                          ]}
+                        >
+                          {song.title}
+                        </Text>
+                        <Text numberOfLines={1} style={styles.cardArtist}>
+                          {song.artist}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
+
+            {user && topPlayedSongs.length > 0 ? (
+              <View style={styles.section}>
+                <SectionHeader
+                  title="En çok dinlediklerin"
+                  subtitle="Son 30 gün"
+                />
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.horizontalList}
+                >
+                  {topPlayedSongs.map(({ song, playCount }) => {
+                    const isCurrent = currentSong?.id === song.id;
+                    return (
+                      <Pressable
+                        key={`top-${song.id}`}
+                        onPress={() => playSong(song)}
+                        style={({ pressed }) => [
+                          styles.card,
+                          pressed && styles.cardPressed,
+                        ]}
+                      >
+                        <CoverArt
+                          backgroundColor={song.coverBg}
+                          accentColor={song.coverAccent}
+                          coverUrl={song.coverUrl}
+                          icon={song.icon}
+                          size={128}
+                          borderRadius={theme.radius.md}
+                          isActive={isCurrent}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.cardTitle,
+                            isCurrent && styles.accentText,
+                          ]}
+                        >
+                          {song.title}
+                        </Text>
+                        <Text numberOfLines={1} style={styles.cardArtist}>
+                          {song.artist} · {playCount} dinlenme
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
+
             <View style={styles.section}>
-              <SectionHeader title="Öne Çıkanlar" subtitle="Katalogdan seçkiler" />
+              <SectionHeader
+                title="Yeni eklenenler"
+                subtitle={`${newlyAddedSongs.length} parça`}
+              />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.featuredList}
+                contentContainerStyle={styles.horizontalList}
               >
-                {songs.map((song) => {
+                {newlyAddedSongs.map((song) => {
                   const isCurrent = currentSong?.id === song.id;
                   return (
                     <Pressable
-                      key={song.id}
+                      key={`new-${song.id}`}
                       onPress={() => playSong(song)}
                       style={({ pressed }) => [
-                        styles.featuredCard,
+                        styles.card,
                         pressed && styles.cardPressed,
                       ]}
                     >
@@ -112,13 +234,13 @@ export default function HomeScreen() {
                       <Text
                         numberOfLines={1}
                         style={[
-                          styles.featuredTitle,
+                          styles.cardTitle,
                           isCurrent && styles.accentText,
                         ]}
                       >
                         {song.title}
                       </Text>
-                      <Text numberOfLines={1} style={styles.featuredArtist}>
+                      <Text numberOfLines={1} style={styles.cardArtist}>
                         {song.artist}
                       </Text>
                     </Pressable>
@@ -192,19 +314,19 @@ const styles = StyleSheet.create({
   section: {
     marginBottom: theme.spacing.xl,
   },
-  featuredList: {
+  horizontalList: {
     gap: 14,
   },
-  featuredCard: {
+  card: {
     width: 128,
   },
-  featuredTitle: {
+  cardTitle: {
     marginTop: 8,
     fontSize: 14,
     fontWeight: '600',
     color: theme.colors.textPrimary,
   },
-  featuredArtist: {
+  cardArtist: {
     marginTop: 2,
     fontSize: 12,
     color: theme.colors.textSecondary,

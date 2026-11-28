@@ -1,24 +1,66 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
-  Dimensions,
   Modal,
-  PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { theme } from '../constants/theme';
+import { useDownloads } from '../context/DownloadContext';
 import { usePlayer } from '../context/PlayerContext';
 import { usePlaylists } from '../context/PlaylistContext';
+import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
+import { supabase } from '../lib/supabase';
 import { CoverArt } from './CoverArt';
+import { DownloadButton } from './DownloadButton';
+import { LyricsModal } from './LyricsModal';
 import { SeekBar } from './SeekBar';
+import { SleepTimerModal } from './SleepTimerModal';
+import { formatDuration } from '../utils/format';
+import { findActiveLyricIndex, parseLyrics } from '../utils/lyrics';
+import { shareSong } from '../utils/share';
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
+interface LyricPreviewLineProps {
+  text: string;
+  dimmed?: boolean;
+  onPress: () => void;
+}
+
+const LyricPreviewLine = memo(function LyricPreviewLine({
+  text,
+  dimmed,
+  onPress,
+}: LyricPreviewLineProps) {
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={8}
+      style={({ pressed }) => [
+        styles.lyricPreviewWrap,
+        pressed && styles.pressed,
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel="Şarkı sözlerini aç"
+    >
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        style={[
+          styles.lyricPreviewText,
+          dimmed && styles.lyricPreviewTextDimmed,
+        ]}
+      >
+        {text}
+      </Text>
+    </Pressable>
+  );
+});
 
 export function FullScreenPlayer() {
   const {
@@ -30,6 +72,9 @@ export function FullScreenPlayer() {
     error,
     isShuffle,
     repeatMode,
+    sleepTimerMode,
+    sleepTimerRemainingSec,
+    cancelSleepTimer,
     isFullPlayerOpen,
     closeFullPlayer,
     togglePlayPause,
@@ -42,75 +87,121 @@ export function FullScreenPlayer() {
     isFavorite,
   } = usePlayer();
   const { openAddToPlaylist } = usePlaylists();
+  const { isOffline, getLocalCoverUri, getOfflineLyrics } = useDownloads();
+  const [sleepModalVisible, setSleepModalVisible] = useState(false);
+  const [lyricsModalVisible, setLyricsModalVisible] = useState(false);
+  const [resolvedLyrics, setResolvedLyrics] = useState<string | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const lyricsCacheRef = useRef<Map<string, string | null>>(new Map());
 
-  const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
-  const isScrubbingRef = useRef(false);
-  const closeRef = useRef(closeFullPlayer);
-  closeRef.current = closeFullPlayer;
-
-  const animateClose = useCallback(() => {
-    Animated.timing(translateY, {
-      toValue: SCREEN_HEIGHT,
-      duration: 210,
-      useNativeDriver: true,
-    }).start(() => {
-      closeRef.current();
-    });
-  }, [translateY]);
-
-  const animateCloseRef = useRef(animateClose);
-  animateCloseRef.current = animateClose;
+  const currentSongId = currentSong?.id ?? null;
+  const currentSongInlineLyrics = currentSong?.lyrics;
+  const offlineSongLyrics = currentSongId
+    ? getOfflineLyrics(currentSongId)
+    : undefined;
 
   useEffect(() => {
-    if (isFullPlayerOpen) {
-      translateY.setValue(SCREEN_HEIGHT);
-      Animated.timing(translateY, {
-        toValue: 0,
-        duration: 240,
-        useNativeDriver: true,
-      }).start();
+    if (!currentSongId) {
+      setResolvedLyrics(null);
+      setLyricsLoading(false);
+      return;
     }
-  }, [isFullPlayerOpen, translateY]);
 
-  const dismissPanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => !isScrubbingRef.current,
-        onMoveShouldSetPanResponder: (_evt, gestureState) =>
-          !isScrubbingRef.current &&
-          gestureState.dy > 8 &&
-          Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2,
-        onMoveShouldSetPanResponderCapture: (_evt, gestureState) =>
-          !isScrubbingRef.current &&
-          gestureState.dy > 12 &&
-          Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.4,
-        onPanResponderMove: (_evt, gestureState) => {
-          if (gestureState.dy > 0) {
-            translateY.setValue(gestureState.dy);
-          } else {
-            translateY.setValue(0);
-          }
-        },
-        onPanResponderRelease: (_evt, gestureState) => {
-          if (gestureState.dy > 80 || gestureState.vy > 0.5) {
-            animateCloseRef.current();
-          } else {
-            Animated.spring(translateY, {
-              toValue: 0,
-              useNativeDriver: true,
-              bounciness: 5,
-            }).start();
-          }
-        },
-        onPanResponderTerminate: () => {
-          Animated.spring(translateY, {
-            toValue: 0,
-            useNativeDriver: true,
-          }).start();
-        },
-      }),
-    [translateY]
+    if (offlineSongLyrics !== undefined) {
+      lyricsCacheRef.current.set(currentSongId, offlineSongLyrics);
+      setResolvedLyrics(offlineSongLyrics);
+      setLyricsLoading(false);
+      return;
+    }
+
+    if (currentSongInlineLyrics !== undefined) {
+      lyricsCacheRef.current.set(currentSongId, currentSongInlineLyrics);
+      setResolvedLyrics(currentSongInlineLyrics);
+      setLyricsLoading(false);
+      return;
+    }
+
+    if (lyricsCacheRef.current.has(currentSongId)) {
+      setResolvedLyrics(lyricsCacheRef.current.get(currentSongId) ?? null);
+      setLyricsLoading(false);
+      return;
+    }
+
+    if (isOffline) {
+      setResolvedLyrics(null);
+      setLyricsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLyricsLoading(true);
+    setResolvedLyrics(null);
+
+    void supabase
+      .from('songs')
+      .select('lyrics')
+      .eq('id', currentSongId)
+      .maybeSingle()
+      .then(({ data, error: fetchError }) => {
+        if (cancelled) return;
+        const fetched =
+          !fetchError && data
+            ? ((data as { lyrics: string | null }).lyrics ?? null)
+            : null;
+        if (!fetchError) {
+          lyricsCacheRef.current.set(currentSongId, fetched);
+        }
+        setResolvedLyrics(fetched);
+        setLyricsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSongId, currentSongInlineLyrics, offlineSongLyrics, isOffline]);
+
+  const parsedLyrics = useMemo(
+    () => parseLyrics(resolvedLyrics),
+    [resolvedLyrics]
   );
+
+  const activeLyricIndex = useMemo(() => {
+    if (parsedLyrics.mode !== 'synced') return -1;
+    return findActiveLyricIndex(parsedLyrics.lines, currentTime);
+  }, [parsedLyrics, currentTime]);
+
+  const openLyricsModal = useCallback(() => {
+    setLyricsModalVisible(true);
+  }, []);
+
+  const closeLyricsModal = useCallback(() => {
+    setLyricsModalVisible(false);
+  }, []);
+
+  const previewLyric = useMemo<{ text: string; dimmed: boolean } | null>(() => {
+    if (parsedLyrics.mode === 'synced') {
+      if (activeLyricIndex < 0) {
+        return { text: '♪', dimmed: true };
+      }
+      const line = parsedLyrics.lines[activeLyricIndex];
+      if (!line || line.text.length === 0) {
+        return { text: '• • •', dimmed: true };
+      }
+      return { text: line.text, dimmed: false };
+    }
+    if (parsedLyrics.mode === 'plain') {
+      return { text: 'Şarkı sözlerini gör', dimmed: true };
+    }
+    return null;
+  }, [parsedLyrics, activeLyricIndex]);
+
+  const isScrubbingRef = useRef(false);
+  const { translateY, backdropOpacity, panHandlers, animateClose } =
+    useSwipeToDismiss({
+      visible: isFullPlayerOpen,
+      onClose: closeFullPlayer,
+      canStartDismiss: () => !isScrubbingRef.current,
+    });
 
   if (!currentSong) return null;
 
@@ -122,12 +213,6 @@ export function FullScreenPlayer() {
       : repeatMode === 'all'
         ? 'Tekrar: Tüm Liste'
         : 'Tekrar: Kapalı';
-
-  const backdropOpacity = translateY.interpolate({
-    inputRange: [0, SCREEN_HEIGHT],
-    outputRange: [0.85, 0],
-    extrapolate: 'clamp',
-  });
 
   return (
     <Modal
@@ -145,7 +230,7 @@ export function FullScreenPlayer() {
 
         <Animated.View
           collapsable={false}
-          {...dismissPanResponder.panHandlers}
+          {...panHandlers}
           style={[styles.animatedRoot, { transform: [{ translateY }] }]}
         >
           <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -197,12 +282,22 @@ export function FullScreenPlayer() {
                 <CoverArt
                   backgroundColor={currentSong.coverBg}
                   accentColor={currentSong.coverAccent}
-                  coverUrl={currentSong.coverUrl}
+                  coverUrl={
+                    getLocalCoverUri(currentSong.id) ?? currentSong.coverUrl
+                  }
                   icon={currentSong.icon}
-                  size={272}
+                  size={256}
                   borderRadius={20}
                   isActive={isPlaying}
                 />
+
+                {previewLyric ? (
+                  <LyricPreviewLine
+                    text={previewLyric.text}
+                    dimmed={previewLyric.dimmed}
+                    onPress={openLyricsModal}
+                  />
+                ) : null}
               </View>
             </View>
 
@@ -212,9 +307,21 @@ export function FullScreenPlayer() {
                   <Text numberOfLines={1} style={styles.songTitle}>
                     {currentSong.title}
                   </Text>
-                  <Text numberOfLines={1} style={styles.songArtist}>
-                    {error ? 'Bağlantı hatası · Tekrar dene' : currentSong.artist}
-                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      closeFullPlayer();
+                      router.push({
+                        pathname: '/artist/[name]',
+                        params: { name: currentSong.artist },
+                      });
+                    }}
+                    hitSlop={6}
+                    style={({ pressed }) => pressed && styles.pressed}
+                  >
+                    <Text numberOfLines={1} style={styles.songArtist}>
+                      {error ? 'Bağlantı hatası · Tekrar dene' : currentSong.artist}
+                    </Text>
+                  </Pressable>
                 </View>
 
                 <Pressable
@@ -360,13 +467,138 @@ export function FullScreenPlayer() {
                 </Pressable>
               </View>
 
-              <Text style={styles.modeCaption}>
-                {isShuffle ? 'Karıştır Açık' : 'Sıralı Çalma'} · {repeatLabel}
-              </Text>
+              <View style={styles.footerRow}>
+                <Text style={styles.modeCaption}>
+                  {isShuffle ? 'Karıştır Açık' : 'Sıralı Çalma'} · {repeatLabel}
+                </Text>
+
+                <View style={styles.timerRow}>
+                  <DownloadButton song={currentSong} variant="pill" />
+
+                  <Pressable
+                    onPress={() => void shareSong(currentSong)}
+                    style={({ pressed }) => [
+                      styles.timerPill,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Şarkıyı paylaş"
+                  >
+                    <Ionicons
+                      name="share-outline"
+                      size={14}
+                      color={theme.colors.textSecondary}
+                    />
+                    <Text style={styles.timerPillText}>Paylaş</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={openLyricsModal}
+                    style={({ pressed }) => [
+                      styles.timerPill,
+                      parsedLyrics.mode !== 'empty' && styles.lyricsPillAvailable,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Şarkı sözleri"
+                  >
+                    <Ionicons
+                      name="document-text-outline"
+                      size={14}
+                      color={
+                        parsedLyrics.mode !== 'empty'
+                          ? theme.colors.textPrimary
+                          : theme.colors.textSecondary
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.timerPillText,
+                        parsedLyrics.mode !== 'empty' &&
+                          styles.lyricsPillTextAvailable,
+                      ]}
+                    >
+                      Sözler
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setSleepModalVisible(true)}
+                    style={({ pressed }) => [
+                      styles.timerPill,
+                      sleepTimerMode !== 'off' && styles.timerPillActive,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Uyku zamanlayıcısı"
+                  >
+                    <Ionicons
+                      name={sleepTimerMode !== 'off' ? 'moon' : 'moon-outline'}
+                      size={14}
+                      color={
+                        sleepTimerMode !== 'off'
+                          ? theme.colors.accent
+                          : theme.colors.textSecondary
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.timerPillText,
+                        sleepTimerMode !== 'off' && styles.timerPillTextActive,
+                      ]}
+                    >
+                      {sleepTimerMode === 'end_of_track'
+                        ? 'Şarkı bitince'
+                        : sleepTimerMode === 'timed'
+                          ? formatDuration(sleepTimerRemainingSec ?? 0)
+                          : 'Uyku Zamanlayıcısı'}
+                    </Text>
+                  </Pressable>
+
+                  {sleepTimerMode !== 'off' ? (
+                    <Pressable
+                      onPress={cancelSleepTimer}
+                      hitSlop={8}
+                      style={({ pressed }) => [
+                        styles.timerCancelBtn,
+                        pressed && styles.pressed,
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Uyku zamanlayıcısını iptal et"
+                    >
+                      <Ionicons
+                        name="close"
+                        size={14}
+                        color={theme.colors.textSecondary}
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
             </View>
           </SafeAreaView>
         </Animated.View>
       </View>
+
+      <SleepTimerModal
+        visible={sleepModalVisible}
+        onClose={() => setSleepModalVisible(false)}
+      />
+
+      <LyricsModal
+        visible={lyricsModalVisible}
+        onClose={closeLyricsModal}
+        songTitle={currentSong.title}
+        songArtist={currentSong.artist}
+        parsedLyrics={parsedLyrics}
+        loading={lyricsLoading}
+        activeIndex={activeLyricIndex}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        onSeek={seekTo}
+        onTogglePlayPause={togglePlayPause}
+      />
     </Modal>
   );
 }
@@ -429,9 +661,29 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   artworkWrap: {
-    marginTop: 32,
+    marginTop: 20,
+    width: '100%',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  lyricPreviewWrap: {
+    marginTop: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: theme.radius.full,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    maxWidth: '94%',
+    minHeight: 30,
+    justifyContent: 'center',
+  },
+  lyricPreviewText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: theme.colors.textPrimary,
+    textAlign: 'center',
+  },
+  lyricPreviewTextDimmed: {
+    color: theme.colors.textSecondary,
   },
   bottomSection: {
     width: '100%',
@@ -517,10 +769,62 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: theme.colors.background,
   },
+  footerRow: {
+    alignItems: 'center',
+    gap: 10,
+  },
   modeCaption: {
     textAlign: 'center',
     fontSize: theme.typography.micro,
     color: theme.colors.textMuted,
+  },
+  timerRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  lyricsPillAvailable: {
+    borderColor: theme.colors.border,
+  },
+  lyricsPillTextAvailable: {
+    color: theme.colors.textPrimary,
+  },
+  timerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+  },
+  timerPillActive: {
+    backgroundColor: theme.colors.accentSoft,
+    borderColor: 'rgba(34, 197, 94, 0.35)',
+  },
+  timerPillText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: theme.colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  timerPillTextActive: {
+    color: theme.colors.accent,
+    fontWeight: '600',
+  },
+  timerCancelBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pressed: {
     opacity: 0.72,

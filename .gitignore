@@ -39,3 +39,20 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# audio / video files (songs live in Supabase Storage, never in git)
+*.mp3
+*.wav
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.opus
+*.wma
+*.mp4
+*.mov
+
+# any env file except the example
+.env
+.env.*
+!.env.example

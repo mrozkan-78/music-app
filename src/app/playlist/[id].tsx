@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -12,37 +12,131 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { CoverArt } from '../../components/CoverArt';
+import { EditPlaylistModal } from '../../components/EditPlaylistModal';
 import { MiniPlayer } from '../../components/MiniPlayer';
+import { PlaylistCover } from '../../components/PlaylistCover';
 import { SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
 import { theme } from '../../constants/theme';
 import { useAuth } from '../../context/AuthContext';
+import { useDownloads } from '../../context/DownloadContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { usePlaylists } from '../../context/PlaylistContext';
-import { Song } from '../../types/music';
+import { supabase } from '../../lib/supabase';
+import {
+  Playlist,
+  PlaylistCollaborator,
+  PlaylistCoverItem,
+  Song,
+} from '../../types/music';
+import { sharePlaylist, sharePlaylistInvite } from '../../utils/share';
+
+function getCollabInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return (parts[0] || 'M').slice(0, 2).toUpperCase();
+}
 
 export default function PlaylistDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const playlistId = Array.isArray(id) ? id[0] : id;
 
   const { user, isLoading: authLoading } = useAuth();
+  const {
+    isOffline,
+    activeDownloads,
+    isDownloaded,
+    downloadPlaylist,
+    cancelPlaylistDownloads,
+  } = useDownloads();
   const { playQueue } = usePlayer();
   const {
     playlists,
     fetchPlaylistSongs,
     removeSongFromPlaylist,
     deletePlaylist,
+    markPlaylistPlayed,
+    setPlaylistPublic,
+    resetInviteCode,
+    fetchPlaylistCollaborators,
+    removeCollaborator,
   } = usePlaylists();
 
-  const playlist = playlists.find((p) => p.id === playlistId);
+  const localPlaylist = playlists.find((p) => p.id === playlistId);
+  const [remotePlaylist, setRemotePlaylist] = useState<Playlist | null>(null);
+  const playlist = localPlaylist ?? remotePlaylist;
 
   const [songs, setSongs] = useState<Song[]>([]);
+  const [collaborators, setCollaborators] = useState<PlaylistCollaborator[]>(
+    []
+  );
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [editVisible, setEditVisible] = useState(false);
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
+  const [collabModalVisible, setCollabModalVisible] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  const isOwner = Boolean(
+    user && playlist && playlist.userId === user.id
+  );
+  const isCollaborator = Boolean(
+    user &&
+      !isOwner &&
+      collaborators.some((c) => c.userId === user.id)
+  );
+  const canEditSongs = isOwner || isCollaborator;
+
+  const loadCollaborators = useCallback(async () => {
+    if (!user || !playlistId) return;
+    const { collaborators: list } = await fetchPlaylistCollaborators(playlistId);
+    setCollaborators(list);
+  }, [user, playlistId, fetchPlaylistCollaborators]);
+
+  const loadRemotePlaylistIfNeeded = useCallback(async () => {
+    if (!user || !playlistId || localPlaylist) return;
+    const { data } = await supabase
+      .from('playlists')
+      .select(
+        'id, user_id, name, description, is_public, invite_code, created_at, pinned_at, last_played_at'
+      )
+      .eq('id', playlistId)
+      .maybeSingle();
+
+    if (data) {
+      const row = data as {
+        id: string;
+        user_id: string;
+        name: string;
+        description: string | null;
+        is_public: boolean;
+        invite_code: string | null;
+        created_at: string;
+        pinned_at: string | null;
+        last_played_at: string | null;
+      };
+      setRemotePlaylist({
+        id: row.id,
+        userId: row.user_id,
+        name: row.name,
+        description: row.description,
+        isPublic: Boolean(row.is_public),
+        inviteCode: row.invite_code,
+        isOwner: row.user_id === user.id,
+        isCollaborative: row.user_id !== user.id,
+        collaboratorCount: 0,
+        createdAt: row.created_at,
+        pinnedAt: row.pinned_at,
+        lastPlayedAt: row.last_played_at,
+        songCount: 0,
+        previewCovers: [],
+        coverBg: '#1B2A24',
+        coverAccent: theme.colors.accent,
+      });
+    }
+  }, [user, playlistId, localPlaylist]);
 
   const loadSongs = useCallback(async () => {
     if (!user || !playlistId) {
@@ -52,18 +146,106 @@ export default function PlaylistDetailScreen() {
 
     setLoading(true);
     setErrorMessage(null);
-    const { songs: fetched, error } = await fetchPlaylistSongs(playlistId);
+    const [{ songs: fetched, error }] = await Promise.all([
+      fetchPlaylistSongs(playlistId),
+      loadRemotePlaylistIfNeeded(),
+      loadCollaborators(),
+    ]);
     if (error) {
       setErrorMessage(error);
     } else {
       setSongs(fetched);
     }
     setLoading(false);
-  }, [user, playlistId, fetchPlaylistSongs]);
+  }, [
+    user,
+    playlistId,
+    fetchPlaylistSongs,
+    loadRemotePlaylistIfNeeded,
+    loadCollaborators,
+  ]);
 
   useEffect(() => {
     void loadSongs();
   }, [loadSongs]);
+
+  // Realtime updates when collaborators add/remove songs in this playlist
+  useEffect(() => {
+    if (!user || !playlistId) return;
+
+    const channel = supabase
+      .channel(`playlist-songs-${playlistId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'playlist_songs',
+          filter: `playlist_id=eq.${playlistId}`,
+        },
+        () => {
+          void loadSongs();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [user, playlistId, loadSongs]);
+
+  const collageCovers = useMemo<PlaylistCoverItem[]>(() => {
+    if (songs.length > 0) {
+      return songs.slice(0, 4).map((song) => ({
+        coverUrl: song.coverUrl,
+        coverBg: song.coverBg,
+        coverAccent: song.coverAccent,
+        icon: song.icon,
+      }));
+    }
+    return playlist?.previewCovers ?? [];
+  }, [songs, playlist?.previewCovers]);
+
+  const handlePlayFromPlaylist = (startIndex = 0) => {
+    if (songs.length === 0) return;
+    playQueue(songs, startIndex, playlistId);
+    if (playlistId) {
+      void markPlaylistPlayed(playlistId);
+    }
+  };
+
+  const playlistDownloadStats = useMemo(() => {
+    if (songs.length === 0) {
+      return { allDownloaded: false, isDownloading: false, percent: 0 };
+    }
+    let downloadedCount = 0;
+    let activeCount = 0;
+    let progressSum = 0;
+    for (const s of songs) {
+      if (isDownloaded(s.id)) {
+        downloadedCount += 1;
+        progressSum += 100;
+      } else if (activeDownloads[s.id] !== undefined) {
+        activeCount += 1;
+        progressSum += activeDownloads[s.id];
+      }
+    }
+    return {
+      allDownloaded: downloadedCount === songs.length,
+      isDownloading: activeCount > 0,
+      percent: Math.round(progressSum / songs.length),
+    };
+  }, [songs, isDownloaded, activeDownloads]);
+
+  const handleTogglePlaylistDownload = () => {
+    if (songs.length === 0) return;
+    if (playlistDownloadStats.isDownloading) {
+      cancelPlaylistDownloads(songs.map((s) => s.id));
+      return;
+    }
+    if (playlistDownloadStats.allDownloaded || isOffline) return;
+    void downloadPlaylist(songs);
+  };
 
   const handleRemoveSong = async (songId: string) => {
     if (!playlistId) return;
@@ -75,6 +257,63 @@ export default function PlaylistDetailScreen() {
       setSongs(previous);
       setErrorMessage(error);
     }
+  };
+
+  const handleTogglePublic = async () => {
+    if (!playlistId || !playlist || !isOwner) return;
+    const nextPublic = !playlist.isPublic;
+    const { error } = await setPlaylistPublic(playlistId, nextPublic);
+    if (error) {
+      setErrorMessage(error);
+    } else if (remotePlaylist) {
+      setRemotePlaylist({ ...remotePlaylist, isPublic: nextPublic });
+    }
+  };
+
+  const handleInviteCollaborator = async () => {
+    if (!playlistId || !playlist || !isOwner) return;
+    let code = playlist.inviteCode;
+    if (!code) {
+      setInviteBusy(true);
+      const { inviteCode, error } = await resetInviteCode(playlistId);
+      setInviteBusy(false);
+      if (error || !inviteCode) {
+        setErrorMessage(error || 'Davet kodu oluşturulamadı.');
+        return;
+      }
+      code = inviteCode;
+      if (remotePlaylist) {
+        setRemotePlaylist({ ...remotePlaylist, inviteCode });
+      }
+    }
+    await sharePlaylistInvite(playlist.name, code);
+  };
+
+  const handleResetInviteCode = async () => {
+    if (!playlistId || !isOwner) return;
+    setInviteBusy(true);
+    const { inviteCode, error } = await resetInviteCode(playlistId);
+    setInviteBusy(false);
+    if (error) {
+      setErrorMessage(error);
+    } else if (inviteCode && remotePlaylist) {
+      setRemotePlaylist({ ...remotePlaylist, inviteCode });
+    }
+  };
+
+  const handleRemoveCollaborator = async (targetUserId: string) => {
+    if (!playlistId) return;
+    const { error } = await removeCollaborator(playlistId, targetUserId);
+    if (error) {
+      setErrorMessage(error);
+      return;
+    }
+    if (user && targetUserId === user.id) {
+      setCollabModalVisible(false);
+      router.back();
+      return;
+    }
+    await loadCollaborators();
   };
 
   const handleDeletePlaylist = async () => {
@@ -110,22 +349,85 @@ export default function PlaylistDetailScreen() {
         </Pressable>
 
         {user && playlistId ? (
-          <Pressable
-            onPress={() => setDeleteConfirmVisible(true)}
-            style={({ pressed }) => [
-              styles.deleteIconBtn,
-              pressed && styles.pressed,
-            ]}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Playlisti sil"
-          >
-            <Ionicons
-              name="trash-outline"
-              size={19}
-              color={theme.colors.danger}
-            />
-          </Pressable>
+          <View style={styles.topBarActions}>
+            {playlist ? (
+              <Pressable
+                onPress={() =>
+                  void sharePlaylist({ id: playlist.id, name: playlist.name })
+                }
+                style={({ pressed }) => [
+                  styles.iconBtn,
+                  pressed && styles.pressed,
+                ]}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Playlisti paylaş"
+              >
+                <Ionicons
+                  name="share-outline"
+                  size={19}
+                  color={theme.colors.textPrimary}
+                />
+              </Pressable>
+            ) : null}
+
+            {isOwner || isCollaborator ? (
+              <Pressable
+                onPress={() => setCollabModalVisible(true)}
+                style={({ pressed }) => [
+                  styles.iconBtn,
+                  pressed && styles.pressed,
+                ]}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Ortaklar ve davet"
+              >
+                <Ionicons
+                  name="people-outline"
+                  size={19}
+                  color={theme.colors.textPrimary}
+                />
+              </Pressable>
+            ) : null}
+
+            {isOwner ? (
+              <>
+                <Pressable
+                  onPress={() => setEditVisible(true)}
+                  style={({ pressed }) => [
+                    styles.iconBtn,
+                    pressed && styles.pressed,
+                  ]}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Playlisti düzenle"
+                >
+                  <Ionicons
+                    name="create-outline"
+                    size={19}
+                    color={theme.colors.textPrimary}
+                  />
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setDeleteConfirmVisible(true)}
+                  style={({ pressed }) => [
+                    styles.deleteIconBtn,
+                    pressed && styles.pressed,
+                  ]}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Playlisti sil"
+                >
+                  <Ionicons
+                    name="trash-outline"
+                    size={19}
+                    color={theme.colors.danger}
+                  />
+                </Pressable>
+              </>
+            ) : null}
+          </View>
         ) : null}
       </View>
 
@@ -170,38 +472,145 @@ export default function PlaylistDetailScreen() {
         ) : (
           <>
             <View style={styles.hero}>
-              <CoverArt
-                backgroundColor={playlist?.coverBg ?? '#1B2A24'}
-                accentColor={playlist?.coverAccent ?? theme.colors.accent}
-                icon="musical-notes"
-                size={96}
+              <PlaylistCover
+                covers={collageCovers}
+                fallbackBg={playlist?.coverBg ?? '#1B2A24'}
+                fallbackAccent={playlist?.coverAccent ?? theme.colors.accent}
+                size={116}
                 borderRadius={theme.radius.lg}
               />
               <Text style={styles.playlistTitle}>
                 {playlist?.name ?? 'Playlist'}
               </Text>
-              <Text style={styles.playlistMeta}>{songs.length} şarkı</Text>
+              {playlist?.description ? (
+                <Text style={styles.playlistDesc}>{playlist.description}</Text>
+              ) : null}
+              <Text style={styles.playlistMeta}>
+                {songs.length} şarkı
+                {playlist?.isPublic ? ' · Herkese açık' : ' · Özel'}
+              </Text>
 
-              <Pressable
-                onPress={() => playQueue(songs, 0)}
-                disabled={songs.length === 0}
-                style={({ pressed }) => [
-                  styles.playBtn,
-                  songs.length === 0 && styles.playBtnDisabled,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Ionicons
-                  name="play"
-                  size={16}
-                  color={theme.colors.background}
-                  style={{ marginLeft: 2 }}
-                />
-                <Text style={styles.playBtnText}>Çal</Text>
-              </Pressable>
+              {collaborators.length > 0 || isOwner ? (
+                <Pressable
+                  onPress={() => setCollabModalVisible(true)}
+                  style={({ pressed }) => [
+                    styles.collabStrip,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  {collaborators.length > 0 ? (
+                    <View style={styles.avatarStack}>
+                      {collaborators.slice(0, 4).map((c, idx) => (
+                        <View
+                          key={c.userId}
+                          style={[
+                            styles.collabAvatar,
+                            idx > 0 && styles.collabAvatarOverlap,
+                          ]}
+                        >
+                          <Text style={styles.collabAvatarText}>
+                            {getCollabInitials(c.displayName)}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : (
+                    <Ionicons
+                      name="person-add-outline"
+                      size={14}
+                      color={theme.colors.accent}
+                    />
+                  )}
+                  <Text style={styles.collabStripText}>
+                    {collaborators.length > 0
+                      ? `${collaborators.length} ortak`
+                      : 'Ortak davet et'}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <View style={styles.heroActions}>
+                <Pressable
+                  onPress={() => handlePlayFromPlaylist(0)}
+                  disabled={songs.length === 0}
+                  style={({ pressed }) => [
+                    styles.playBtn,
+                    songs.length === 0 && styles.playBtnDisabled,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Ionicons
+                    name="play"
+                    size={16}
+                    color={theme.colors.background}
+                    style={{ marginLeft: 2 }}
+                  />
+                  <Text style={styles.playBtnText}>Çal</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleTogglePlaylistDownload}
+                  disabled={
+                    songs.length === 0 ||
+                    (!playlistDownloadStats.isDownloading &&
+                      (playlistDownloadStats.allDownloaded || isOffline))
+                  }
+                  style={({ pressed }) => [
+                    styles.downloadPlaylistBtn,
+                    (playlistDownloadStats.allDownloaded ||
+                      playlistDownloadStats.isDownloading) &&
+                      styles.downloadPlaylistBtnActive,
+                    (songs.length === 0 ||
+                      (!playlistDownloadStats.isDownloading &&
+                        !playlistDownloadStats.allDownloaded &&
+                        isOffline)) &&
+                      styles.playBtnDisabled,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    playlistDownloadStats.isDownloading
+                      ? 'Playlist indirmeyi iptal et'
+                      : playlistDownloadStats.allDownloaded
+                        ? 'Playlist indirildi'
+                        : 'Playlisti indir'
+                  }
+                >
+                  <Ionicons
+                    name={
+                      playlistDownloadStats.isDownloading
+                        ? 'close-circle-outline'
+                        : playlistDownloadStats.allDownloaded
+                          ? 'checkmark-circle'
+                          : 'arrow-down-circle-outline'
+                    }
+                    size={16}
+                    color={
+                      playlistDownloadStats.allDownloaded ||
+                      playlistDownloadStats.isDownloading
+                        ? theme.colors.accent
+                        : theme.colors.textPrimary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.downloadPlaylistBtnText,
+                      (playlistDownloadStats.allDownloaded ||
+                        playlistDownloadStats.isDownloading) &&
+                        styles.downloadPlaylistBtnTextActive,
+                    ]}
+                  >
+                    {playlistDownloadStats.isDownloading
+                      ? `%${playlistDownloadStats.percent} · İptal`
+                      : playlistDownloadStats.allDownloaded
+                        ? 'İndirildi'
+                        : 'Playlisti indir'}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
-            {errorMessage ? (
+            {errorMessage && songs.length > 0 ? (
               <View style={styles.errorBox}>
                 <Ionicons
                   name="alert-circle-outline"
@@ -210,7 +619,7 @@ export default function PlaylistDetailScreen() {
                 />
                 <Text style={styles.errorText}>{errorMessage}</Text>
                 <Pressable onPress={() => void loadSongs()} hitSlop={8}>
-                  <Text style={styles.retryLink}>Tekrar Dene</Text>
+                  <Text style={styles.retryLink}>Tekrar dene</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -237,8 +646,12 @@ export default function PlaylistDetailScreen() {
                 <SongRow
                   key={song.id}
                   song={song}
-                  onPressOverride={() => playQueue(songs, index)}
-                  onRemoveFromPlaylist={() => void handleRemoveSong(song.id)}
+                  onPressOverride={() => handlePlayFromPlaylist(index)}
+                  onRemoveFromPlaylist={
+                    canEditSongs
+                      ? () => void handleRemoveSong(song.id)
+                      : undefined
+                  }
                 />
               ))
             )}
@@ -247,6 +660,175 @@ export default function PlaylistDetailScreen() {
       </ScrollView>
 
       <MiniPlayer />
+
+      {playlistId ? (
+        <EditPlaylistModal
+          visible={editVisible}
+          playlistId={playlistId}
+          initialName={playlist?.name ?? ''}
+          initialDescription={playlist?.description ?? null}
+          onClose={() => setEditVisible(false)}
+        />
+      ) : null}
+
+      <Modal
+        visible={collabModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCollabModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setCollabModalVisible(false)}
+          />
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Ortaklar ve Paylaşım</Text>
+
+            {isOwner && playlist ? (
+              <View style={styles.ownerControls}>
+                <Pressable
+                  onPress={() => void handleTogglePublic()}
+                  style={({ pressed }) => [
+                    styles.publicToggleRow,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.publicToggleMeta}>
+                    <Text style={styles.publicToggleTitle}>
+                      Herkese Açık Playlist
+                    </Text>
+                    <Text style={styles.publicToggleSub}>
+                      {playlist.isPublic
+                        ? 'Giriş yapmış herkes görebilir ve dinleyebilir'
+                        : 'Sadece sen ve ortakların görebilir'}
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name={
+                      playlist.isPublic
+                        ? 'checkmark-circle'
+                        : 'ellipse-outline'
+                    }
+                    size={22}
+                    color={
+                      playlist.isPublic
+                        ? theme.colors.accent
+                        : theme.colors.textMuted
+                    }
+                  />
+                </Pressable>
+
+                <View style={styles.inviteActionRow}>
+                  <Pressable
+                    onPress={() => void handleInviteCollaborator()}
+                    disabled={inviteBusy}
+                    style={({ pressed }) => [
+                      styles.invitePrimaryBtn,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {inviteBusy ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={theme.colors.background}
+                      />
+                    ) : (
+                      <>
+                        <Ionicons
+                          name="person-add-outline"
+                          size={15}
+                          color={theme.colors.background}
+                        />
+                        <Text style={styles.invitePrimaryText}>
+                          Ortak davet et
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+
+                  {playlist.inviteCode ? (
+                    <Pressable
+                      onPress={() => void handleResetInviteCode()}
+                      disabled={inviteBusy}
+                      style={({ pressed }) => [
+                        styles.resetCodeBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Ionicons
+                        name="refresh-outline"
+                        size={15}
+                        color={theme.colors.textPrimary}
+                      />
+                      <Text style={styles.resetCodeText}>Sıfırla</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {playlist.inviteCode ? (
+                  <Text style={styles.inviteCodeLabel}>
+                    Davet kodu: {playlist.inviteCode}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Text style={styles.collabListTitle}>
+              Ortaklar ({collaborators.length})
+            </Text>
+
+            {collaborators.length === 0 ? (
+              <Text style={styles.modalSubtitle}>
+                Henüz ortak eklenmemiş. Davet linkiyle arkadaşlarını
+                ekleyebilirsin.
+              </Text>
+            ) : (
+              <View style={styles.collabList}>
+                {collaborators.map((c) => {
+                  const isSelf = user?.id === c.userId;
+                  return (
+                    <View key={c.userId} style={styles.collabListRow}>
+                      <View style={styles.collabAvatar}>
+                        <Text style={styles.collabAvatarText}>
+                          {getCollabInitials(c.displayName)}
+                        </Text>
+                      </View>
+                      <Text numberOfLines={1} style={styles.collabName}>
+                        {c.displayName}
+                        {isSelf ? ' (Sen)' : ''}
+                      </Text>
+                      {isOwner || isSelf ? (
+                        <Pressable
+                          onPress={() => void handleRemoveCollaborator(c.userId)}
+                          hitSlop={8}
+                          style={({ pressed }) => pressed && styles.pressed}
+                        >
+                          <Text style={styles.removeCollabText}>
+                            {isSelf ? 'Ayrıl' : 'Çıkar'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setCollabModalVisible(false)}
+                style={({ pressed }) => [
+                  styles.cancelBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.cancelText}>Kapat</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={deleteConfirmVisible}
@@ -313,6 +895,11 @@ const styles = StyleSheet.create({
     paddingTop: theme.spacing.sm,
     paddingBottom: theme.spacing.xs,
   },
+  topBarActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   iconBtn: {
     width: 38,
     height: 38,
@@ -349,20 +936,193 @@ const styles = StyleSheet.create({
     color: theme.colors.textPrimary,
     textAlign: 'center',
   },
-  playlistMeta: {
-    marginTop: 4,
+  playlistDesc: {
+    marginTop: 6,
     fontSize: theme.typography.caption,
     color: theme.colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 19,
+    paddingHorizontal: theme.spacing.md,
+  },
+  playlistMeta: {
+    marginTop: 6,
+    fontSize: theme.typography.micro,
+    color: theme.colors.textMuted,
+  },
+  collabStrip: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+  },
+  avatarStack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  collabAvatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: theme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(34, 197, 94, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  collabAvatarOverlap: {
+    marginLeft: -7,
+  },
+  collabAvatarText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: theme.colors.accent,
+  },
+  collabStripText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  ownerControls: {
+    gap: 10,
+    marginBottom: 14,
+  },
+  publicToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+  },
+  publicToggleMeta: {
+    flex: 1,
+  },
+  publicToggleTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  publicToggleSub: {
+    marginTop: 2,
+    fontSize: 11,
+    color: theme.colors.textSecondary,
+  },
+  inviteActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  invitePrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 40,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.accent,
+  },
+  invitePrimaryText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: theme.colors.background,
+  },
+  resetCodeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 40,
+    paddingHorizontal: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+  },
+  resetCodeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  inviteCodeLabel: {
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+    textAlign: 'center',
+  },
+  collabListTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+    marginBottom: 8,
+  },
+  collabList: {
+    gap: 8,
+    marginBottom: 12,
+  },
+  collabListRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+  },
+  collabName: {
+    flex: 1,
+    fontSize: 14,
+    color: theme.colors.textPrimary,
+  },
+  removeCollabText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.danger,
+  },
+  heroActions: {
+    marginTop: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
   },
   playBtn: {
-    marginTop: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     backgroundColor: theme.colors.accent,
-    paddingHorizontal: 28,
+    paddingHorizontal: 24,
     paddingVertical: 11,
     borderRadius: theme.radius.full,
+  },
+  downloadPlaylistBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: theme.radius.full,
+  },
+  downloadPlaylistBtnActive: {
+    backgroundColor: theme.colors.accentSoft,
+    borderColor: 'rgba(34, 197, 94, 0.35)',
+  },
+  downloadPlaylistBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  downloadPlaylistBtnTextActive: {
+    color: theme.colors.accent,
   },
   playBtnDisabled: {
     opacity: 0.4,
@@ -408,12 +1168,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.textPrimary,
     textAlign: 'center',
-  },
-  stateSubtitle: {
-    fontSize: theme.typography.caption,
-    color: theme.colors.textSecondary,
-    textAlign: 'center',
-    lineHeight: 20,
   },
   primaryBtn: {
     marginTop: 6,

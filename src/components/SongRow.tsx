@@ -1,17 +1,22 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../constants/theme';
+import { useDownloads } from '../context/DownloadContext';
 import { usePlayer } from '../context/PlayerContext';
 import { usePlaylists } from '../context/PlaylistContext';
 import { Song } from '../types/music';
+import { shareSong } from '../utils/share';
 import { CoverArt } from './CoverArt';
+import { DownloadButton } from './DownloadButton';
 
 interface SongRowProps {
   song: Song;
   onPressOverride?: () => void;
   onRemoveFromPlaylist?: () => void;
   hideAddToPlaylist?: boolean;
+  hideDownloadButton?: boolean;
 }
 
 export function SongRow({
@@ -19,6 +24,7 @@ export function SongRow({
   onPressOverride,
   onRemoveFromPlaylist,
   hideAddToPlaylist = false,
+  hideDownloadButton = false,
 }: SongRowProps) {
   const {
     currentSong,
@@ -28,24 +34,32 @@ export function SongRow({
     toggleFavorite,
     isFavorite,
   } = usePlayer();
+  const { isOffline, isDownloaded, getLocalCoverUri } = useDownloads();
   const { openAddToPlaylist } = usePlaylists();
 
   const isCurrent = currentSong?.id === song.id;
   const liked = isFavorite(song.id);
+  const downloaded = isDownloaded(song.id);
+  const unavailableOffline = isOffline && !downloaded;
+  const effectiveCoverUrl = getLocalCoverUri(song.id) ?? song.coverUrl;
 
   return (
     <Pressable
-      onPress={onPressOverride ?? (() => playSong(song))}
+      onPress={
+        unavailableOffline ? undefined : (onPressOverride ?? (() => playSong(song)))
+      }
+      disabled={unavailableOffline}
       style={({ pressed }) => [
         styles.row,
         isCurrent && styles.rowActive,
-        pressed && styles.rowPressed,
+        unavailableOffline && styles.rowOfflineDisabled,
+        pressed && !unavailableOffline && styles.rowPressed,
       ]}
     >
       <CoverArt
         backgroundColor={song.coverBg}
         accentColor={song.coverAccent}
-        coverUrl={song.coverUrl}
+        coverUrl={effectiveCoverUrl}
         icon={song.icon}
         size={46}
         isActive={isCurrent}
@@ -76,12 +90,43 @@ export function SongRow({
             {song.title}
           </Text>
         </View>
-        <Text numberOfLines={1} style={styles.subtitle}>
-          {song.artist}
-        </Text>
+        <Pressable
+          onPress={(e) => {
+            e.stopPropagation();
+            router.push({
+              pathname: '/artist/[name]',
+              params: { name: song.artist },
+            });
+          }}
+          hitSlop={4}
+          style={styles.artistLink}
+        >
+          <Text numberOfLines={1} style={styles.subtitle}>
+            {song.artist}
+          </Text>
+        </Pressable>
       </View>
 
       <View style={styles.actions}>
+        {!hideDownloadButton ? <DownloadButton song={song} /> : null}
+
+        <Pressable
+          onPress={(e) => {
+            e.stopPropagation();
+            void shareSong(song);
+          }}
+          hitSlop={8}
+          style={styles.actionBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Şarkıyı paylaş"
+        >
+          <Ionicons
+            name="share-outline"
+            size={18}
+            color={theme.colors.textSecondary}
+          />
+        </Pressable>
+
         <Pressable
           onPress={() => void toggleFavorite(song.id, song)}
           hitSlop={8}
@@ -142,6 +187,9 @@ const styles = StyleSheet.create({
   rowActive: {
     backgroundColor: theme.colors.surface,
   },
+  rowOfflineDisabled: {
+    opacity: 0.42,
+  },
   rowPressed: {
     backgroundColor: theme.colors.surfaceElevated,
   },
@@ -169,6 +217,9 @@ const styles = StyleSheet.create({
   },
   titleActive: {
     color: theme.colors.accent,
+  },
+  artistLink: {
+    alignSelf: 'flex-start',
   },
   subtitle: {
     marginTop: 2,

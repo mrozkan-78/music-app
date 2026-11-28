@@ -9,6 +9,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../constants/theme';
 import { usePlayer } from '../context/PlayerContext';
+import { formatDuration } from '../utils/format';
 import { CoverArt } from './CoverArt';
 import { SeekBar } from './SeekBar';
 
@@ -20,6 +21,9 @@ export function MiniPlayer() {
     currentTime,
     duration,
     error,
+    sleepTimerMode,
+    sleepTimerRemainingSec,
+    cancelSleepTimer,
     openFullPlayer,
     togglePlayPause,
     nextSong,
@@ -56,9 +60,31 @@ export function MiniPlayer() {
               <Text numberOfLines={1} style={styles.title}>
                 {currentSong.title}
               </Text>
-              <Text numberOfLines={1} style={styles.artist}>
-                {error ? 'Bağlantı hatası · Tekrar dene' : currentSong.artist}
-              </Text>
+              <View style={styles.artistRow}>
+                <Text numberOfLines={1} style={styles.artist}>
+                  {error ? 'Bağlantı hatası · Tekrar dene' : currentSong.artist}
+                </Text>
+                {sleepTimerMode !== 'off' ? (
+                  <Pressable
+                    onPress={cancelSleepTimer}
+                    hitSlop={6}
+                    style={styles.sleepBadge}
+                    accessibilityRole="button"
+                    accessibilityLabel="Uyku zamanlayıcısını iptal et"
+                  >
+                    <Ionicons
+                      name="moon"
+                      size={10}
+                      color={theme.colors.accent}
+                    />
+                    <Text style={styles.sleepBadgeText}>
+                      {sleepTimerMode === 'end_of_track'
+                        ? 'Sonu'
+                        : formatDuration(sleepTimerRemainingSec ?? 0)}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
             </View>
           </Pressable>
 
@@ -157,10 +183,31 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.textPrimary,
   },
-  artist: {
+  artistRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     marginTop: 2,
+  },
+  artist: {
+    flexShrink: 1,
     fontSize: 12,
     color: theme.colors.textSecondary,
+  },
+  sleepBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.accentSoft,
+  },
+  sleepBadgeText: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: theme.colors.accent,
+    fontVariant: ['tabular-nums'],
   },
   controls: {
     flexDirection: 'row',

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -27,14 +28,26 @@ function getInitials(name?: string | null, email?: string | null): string {
 }
 
 export default function ProfileScreen() {
-  const { user, profile, isLoading, signOut, updateProfile } = useAuth();
-  const { songs, favoriteIds } = usePlayer();
+  const {
+    user,
+    profile,
+    isAdmin,
+    isLoading,
+    signOut,
+    signOutCompletely,
+    updateProfile,
+  } = useAuth();
+  const { songs, favoriteIds, clearListeningHistory } = usePlayer();
 
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [bio, setBio] = useState('');
   const [saving, setSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [fullSignOutConfirmVisible, setFullSignOutConfirmVisible] =
+    useState(false);
+  const [clearConfirmVisible, setClearConfirmVisible] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -72,6 +85,32 @@ export default function ProfileScreen() {
     if (error) {
       setFeedback({ type: 'error', text: error });
     }
+  };
+
+  const handleFullSignOut = async () => {
+    setFeedback(null);
+    setFullSignOutConfirmVisible(false);
+    setSigningOut(true);
+    const { error } = await signOutCompletely();
+    setSigningOut(false);
+    if (error) {
+      setFeedback({ type: 'error', text: error });
+    }
+  };
+
+  const handleClearHistory = async () => {
+    setFeedback(null);
+    setClearingHistory(true);
+    const { error } = await clearListeningHistory();
+    setClearingHistory(false);
+    setClearConfirmVisible(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: error });
+      return;
+    }
+
+    setFeedback({ type: 'success', text: 'Dinleme geçmişin temizlendi.' });
   };
 
   if (isLoading) {
@@ -169,6 +208,62 @@ export default function ProfileScreen() {
                 </View>
               </View>
 
+              <Pressable
+                onPress={() => router.push('/stats')}
+                style={({ pressed }) => [
+                  styles.summaryCard,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.summaryIconWrap}>
+                  <Ionicons
+                    name="stats-chart"
+                    size={22}
+                    color={theme.colors.accent}
+                  />
+                </View>
+                <View style={styles.summaryMeta}>
+                  <Text style={styles.summaryTitle}>Dinleme Özetin</Text>
+                  <Text style={styles.summarySubtitle}>
+                    Haftalık grafik, en çok dinlediklerin ve toplam süren
+                  </Text>
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={theme.colors.textMuted}
+                />
+              </Pressable>
+
+              {isAdmin ? (
+                <Pressable
+                  onPress={() => router.push('/admin/music')}
+                  style={({ pressed }) => [
+                    styles.summaryCard,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.summaryIconWrap}>
+                    <Ionicons
+                      name="cloud-upload-outline"
+                      size={22}
+                      color={theme.colors.accent}
+                    />
+                  </View>
+                  <View style={styles.summaryMeta}>
+                    <Text style={styles.summaryTitle}>Müzik Yönetimi</Text>
+                    <Text style={styles.summarySubtitle}>
+                      Yeni şarkı yükle, düzenle veya kaldır (Yönetici)
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={18}
+                    color={theme.colors.textMuted}
+                  />
+                </Pressable>
+              ) : null}
+
               <View style={styles.formCard}>
                 <Text style={styles.sectionTitle}>Profili Düzenle</Text>
 
@@ -261,6 +356,23 @@ export default function ProfileScreen() {
               </View>
 
               <Pressable
+                onPress={() => setClearConfirmVisible(true)}
+                style={({ pressed }) => [
+                  styles.clearHistoryBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="time-outline"
+                  size={18}
+                  color={theme.colors.textPrimary}
+                />
+                <Text style={styles.clearHistoryText}>
+                  Dinleme Geçmişini Temizle
+                </Text>
+              </Pressable>
+
+              <Pressable
                 onPress={handleSignOut}
                 disabled={signingOut}
                 style={({ pressed }) => [
@@ -281,10 +393,116 @@ export default function ProfileScreen() {
                   </>
                 )}
               </Pressable>
+
+              <Pressable
+                onPress={() => setFullSignOutConfirmVisible(true)}
+                disabled={signingOut}
+                style={({ pressed }) => [
+                  styles.fullSignOutBtn,
+                  (pressed || signingOut) && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="shield-outline"
+                  size={16}
+                  color={theme.colors.textSecondary}
+                />
+                <Text style={styles.fullSignOutText}>
+                  Bu cihazdan tamamen çıkış
+                </Text>
+              </Pressable>
             </>
           )}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={fullSignOutConfirmVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFullSignOutConfirmVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setFullSignOutConfirmVisible(false)}
+          />
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Bu Cihazdan Tamamen Çıkış</Text>
+            <Text style={styles.modalSubtitle}>
+              Oturumun kapatılacak, kayıtlı hızlı giriş kartın ve güvenli
+              oturum anahtarın bu cihazdan silinecek. Tekrar giriş yapmak için
+              şifreni girmen gerekecek.
+            </Text>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setFullSignOutConfirmVisible(false)}
+                style={({ pressed }) => [
+                  styles.modalCancelBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.modalCancelText}>Vazgeç</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleFullSignOut()}
+                style={({ pressed }) => [
+                  styles.modalConfirmBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.modalConfirmText}>Tamamen Çık</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={clearConfirmVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setClearConfirmVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setClearConfirmVisible(false)}
+          />
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Dinleme Geçmişini Temizle</Text>
+            <Text style={styles.modalSubtitle}>
+              Tüm dinleme geçmişin kalıcı olarak silinecek ve Ana Sayfa&apos;daki
+              öneri bölümleri sıfırlanacak. Devam etmek istiyor musun?
+            </Text>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setClearConfirmVisible(false)}
+                style={({ pressed }) => [
+                  styles.modalCancelBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.modalCancelText}>Vazgeç</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleClearHistory()}
+                disabled={clearingHistory}
+                style={({ pressed }) => [
+                  styles.modalConfirmBtn,
+                  (pressed || clearingHistory) && styles.pressed,
+                ]}
+              >
+                {clearingHistory ? (
+                  <ActivityIndicator size="small" color={theme.colors.white} />
+                ) : (
+                  <Text style={styles.modalConfirmText}>Temizle</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -422,6 +640,39 @@ const styles = StyleSheet.create({
     fontSize: theme.typography.micro,
     color: theme.colors.textSecondary,
   },
+  summaryCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.colors.surfaceElevated,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: 'rgba(34, 197, 94, 0.28)',
+    padding: theme.spacing.md,
+    marginBottom: theme.spacing.lg,
+  },
+  summaryIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  summaryMeta: {
+    flex: 1,
+    marginLeft: 12,
+    marginRight: 8,
+  },
+  summaryTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  summarySubtitle: {
+    marginTop: 2,
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+  },
   formCard: {
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.lg,
@@ -511,6 +762,23 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.textPrimary,
   },
+  clearHistoryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    marginBottom: 10,
+  },
+  clearHistoryText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
   signOutBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -526,6 +794,89 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: theme.colors.danger,
+  },
+  fullSignOutBtn: {
+    marginTop: 10,
+    height: 44,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  fullSignOutText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: theme.colors.textSecondary,
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.lg,
+  },
+  modalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+  },
+  modalCard: {
+    backgroundColor: theme.colors.surfaceElevated,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    padding: theme.spacing.lg,
+    gap: 12,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  modalSubtitle: {
+    fontSize: theme.typography.caption,
+    color: theme.colors.textSecondary,
+    lineHeight: 20,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 6,
+  },
+  modalCancelBtn: {
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: theme.colors.textSecondary,
+  },
+  modalConfirmBtn: {
+    height: 40,
+    paddingHorizontal: 20,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 84,
+  },
+  modalConfirmText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: theme.colors.white,
   },
   pressed: {
     opacity: 0.72,
