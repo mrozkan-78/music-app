@@ -11,17 +11,24 @@ import {
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { useDownloads } from '../context/DownloadContext';
 import { usePlayer } from '../context/PlayerContext';
 import { usePlaylists } from '../context/PlaylistContext';
+import { useSongActions } from '../context/SongActionsContext';
+import { useHorizontalSwipe } from '../hooks/useHorizontalSwipe';
 import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import { supabase } from '../lib/supabase';
+import { triggerHaptic } from '../utils/haptics';
 import { CoverArt } from './CoverArt';
 import { DownloadButton } from './DownloadButton';
+import { DynamicBackdrop } from './DynamicBackdrop';
 import { LyricsModal } from './LyricsModal';
+import { QueueModal } from './QueueModal';
 import { SeekBar } from './SeekBar';
 import { SleepTimerModal } from './SleepTimerModal';
+import { SongActionSheet } from './SongActionSheet';
 import { formatDuration } from '../utils/format';
 import { findActiveLyricIndex, parseLyrics } from '../utils/lyrics';
 import { shareSong } from '../utils/share';
@@ -37,6 +44,8 @@ const LyricPreviewLine = memo(function LyricPreviewLine({
   dimmed,
   onPress,
 }: LyricPreviewLineProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   return (
     <Pressable
       onPress={onPress}
@@ -63,6 +72,8 @@ const LyricPreviewLine = memo(function LyricPreviewLine({
 });
 
 export function FullScreenPlayer() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     currentSong,
     isPlaying,
@@ -85,11 +96,15 @@ export function FullScreenPlayer() {
     cycleRepeatMode,
     toggleFavorite,
     isFavorite,
+    manualQueueSongs,
+    addToQueue,
   } = usePlayer();
   const { openAddToPlaylist } = usePlaylists();
+  const { openSongActions } = useSongActions();
   const { isOffline, getLocalCoverUri, getOfflineLyrics } = useDownloads();
   const [sleepModalVisible, setSleepModalVisible] = useState(false);
   const [lyricsModalVisible, setLyricsModalVisible] = useState(false);
+  const [queueModalVisible, setQueueModalVisible] = useState(false);
   const [resolvedLyrics, setResolvedLyrics] = useState<string | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const lyricsCacheRef = useRef<Map<string, string | null>>(new Map());
@@ -196,12 +211,51 @@ export function FullScreenPlayer() {
   }, [parsedLyrics, activeLyricIndex]);
 
   const isScrubbingRef = useRef(false);
+  const isCoverSwipingRef = useRef(false);
   const { translateY, backdropOpacity, panHandlers, animateClose } =
     useSwipeToDismiss({
       visible: isFullPlayerOpen,
       onClose: closeFullPlayer,
-      canStartDismiss: () => !isScrubbingRef.current,
+      canStartDismiss: () =>
+        !isScrubbingRef.current && !isCoverSwipingRef.current,
     });
+
+  const { translateX: coverTranslateX, panHandlers: coverPanHandlers } =
+    useHorizontalSwipe({
+      threshold: 64,
+      maxDrag: 130,
+      onSwipeLeft: () => {
+        triggerHaptic('medium');
+        nextSong();
+      },
+      onSwipeRight: () => {
+        triggerHaptic('medium');
+        prevSong();
+      },
+      onSwipeActiveChange: (active) => {
+        isCoverSwipingRef.current = active;
+      },
+    });
+
+  const coverOpacity = useMemo(
+    () =>
+      coverTranslateX.interpolate({
+        inputRange: [-130, 0, 130],
+        outputRange: [0.78, 1, 0.78],
+        extrapolate: 'clamp',
+      }),
+    [coverTranslateX]
+  );
+
+  const coverScale = useMemo(
+    () =>
+      coverTranslateX.interpolate({
+        inputRange: [-130, 0, 130],
+        outputRange: [0.95, 1, 0.95],
+        extrapolate: 'clamp',
+      }),
+    [coverTranslateX]
+  );
 
   if (!currentSong) return null;
 
@@ -233,6 +287,13 @@ export function FullScreenPlayer() {
           {...panHandlers}
           style={[styles.animatedRoot, { transform: [{ translateY }] }]}
         >
+          <DynamicBackdrop
+            color={currentSong.dominantColor}
+            fallbackCoverUrl={
+              getLocalCoverUri(currentSong.id) ?? currentSong.coverUrl
+            }
+            variant="full"
+          />
           <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
             <View style={styles.topSection}>
               <View style={styles.dragHandle} />
@@ -258,20 +319,23 @@ export function FullScreenPlayer() {
                 <Text style={styles.headerTitle}>Şimdi Çalıyor</Text>
 
                 <Pressable
-                  onPress={() => {
-                    closeFullPlayer();
-                    openAddToPlaylist(currentSong);
-                  }}
+                  onPress={() =>
+                    openSongActions(currentSong, {
+                      host: 'player',
+                      hidePlayNext: true,
+                      onNavigateAway: closeFullPlayer,
+                    })
+                  }
                   hitSlop={12}
                   style={({ pressed }) => [
                     styles.topBtn,
                     pressed && styles.pressed,
                   ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Playlist'e ekle"
+                  accessibilityLabel="Şarkı seçenekleri"
                 >
                   <Ionicons
-                    name="add-circle-outline"
+                    name="ellipsis-horizontal"
                     size={22}
                     color={theme.colors.textPrimary}
                   />
@@ -279,17 +343,29 @@ export function FullScreenPlayer() {
               </View>
 
               <View style={styles.artworkWrap}>
-                <CoverArt
-                  backgroundColor={currentSong.coverBg}
-                  accentColor={currentSong.coverAccent}
-                  coverUrl={
-                    getLocalCoverUri(currentSong.id) ?? currentSong.coverUrl
-                  }
-                  icon={currentSong.icon}
-                  size={256}
-                  borderRadius={20}
-                  isActive={isPlaying}
-                />
+                <Animated.View
+                  collapsable={false}
+                  {...coverPanHandlers}
+                  style={{
+                    transform: [
+                      { translateX: coverTranslateX },
+                      { scale: coverScale },
+                    ],
+                    opacity: coverOpacity,
+                  }}
+                >
+                  <CoverArt
+                    backgroundColor={currentSong.coverBg}
+                    accentColor={currentSong.coverAccent}
+                    coverUrl={
+                      getLocalCoverUri(currentSong.id) ?? currentSong.coverUrl
+                    }
+                    icon={currentSong.icon}
+                    size={256}
+                    borderRadius={20}
+                    isActive={isPlaying}
+                  />
+                </Animated.View>
 
                 {previewLyric ? (
                   <LyricPreviewLine
@@ -324,24 +400,46 @@ export function FullScreenPlayer() {
                   </Pressable>
                 </View>
 
-                <Pressable
-                  onPress={() => void toggleFavorite(currentSong.id, currentSong)}
-                  hitSlop={12}
-                  style={({ pressed }) => [
-                    styles.heartBtn,
-                    pressed && styles.pressed,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    liked ? 'Favorilerden çıkar' : 'Favorilere ekle'
-                  }
-                >
-                  <Ionicons
-                    name={liked ? 'heart' : 'heart-outline'}
-                    size={26}
-                    color={liked ? theme.colors.accent : theme.colors.textSecondary}
-                  />
-                </Pressable>
+                <View style={styles.trackActions}>
+                  <Pressable
+                    onPress={() => {
+                      triggerHaptic('light');
+                      addToQueue(currentSong);
+                    }}
+                    hitSlop={10}
+                    style={({ pressed }) => [
+                      styles.heartBtn,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Sıraya ekle"
+                  >
+                    <Ionicons
+                      name="add-outline"
+                      size={26}
+                      color={theme.colors.textSecondary}
+                    />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void toggleFavorite(currentSong.id, currentSong)}
+                    hitSlop={12}
+                    style={({ pressed }) => [
+                      styles.heartBtn,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      liked ? 'Favorilerden çıkar' : 'Favorilere ekle'
+                    }
+                  >
+                    <Ionicons
+                      name={liked ? 'heart' : 'heart-outline'}
+                      size={26}
+                      color={liked ? theme.colors.accent : theme.colors.textSecondary}
+                    />
+                  </Pressable>
+                </View>
               </View>
 
               <View style={styles.seekWrap}>
@@ -467,6 +565,49 @@ export function FullScreenPlayer() {
                 </Pressable>
               </View>
 
+              <View style={styles.secondaryControlsRow}>
+                <Pressable
+                  onPress={() => void shareSong(currentSong)}
+                  hitSlop={10}
+                  style={({ pressed }) => [
+                    styles.modeBtn,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Şarkıyı paylaş"
+                >
+                  <Ionicons
+                    name="share-outline"
+                    size={21}
+                    color={theme.colors.textSecondary}
+                  />
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setQueueModalVisible(true)}
+                  hitSlop={10}
+                  style={({ pressed }) => [
+                    styles.modeBtn,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Çalma sırası"
+                >
+                  <Ionicons
+                    name="list-outline"
+                    size={23}
+                    color={
+                      manualQueueSongs.length > 0
+                        ? theme.colors.accent
+                        : theme.colors.textSecondary
+                    }
+                  />
+                  {manualQueueSongs.length > 0 ? (
+                    <View style={styles.activeDot} />
+                  ) : null}
+                </Pressable>
+              </View>
+
               <View style={styles.footerRow}>
                 <Text style={styles.modeCaption}>
                   {isShuffle ? 'Karıştır Açık' : 'Sıralı Çalma'} · {repeatLabel}
@@ -474,23 +615,6 @@ export function FullScreenPlayer() {
 
                 <View style={styles.timerRow}>
                   <DownloadButton song={currentSong} variant="pill" />
-
-                  <Pressable
-                    onPress={() => void shareSong(currentSong)}
-                    style={({ pressed }) => [
-                      styles.timerPill,
-                      pressed && styles.pressed,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Şarkıyı paylaş"
-                  >
-                    <Ionicons
-                      name="share-outline"
-                      size={14}
-                      color={theme.colors.textSecondary}
-                    />
-                    <Text style={styles.timerPillText}>Paylaş</Text>
-                  </Pressable>
 
                   <Pressable
                     onPress={openLyricsModal}
@@ -585,11 +709,18 @@ export function FullScreenPlayer() {
         onClose={() => setSleepModalVisible(false)}
       />
 
+      <QueueModal
+        visible={queueModalVisible}
+        onClose={() => setQueueModalVisible(false)}
+      />
+
       <LyricsModal
         visible={lyricsModalVisible}
         onClose={closeLyricsModal}
         songTitle={currentSong.title}
         songArtist={currentSong.artist}
+        dominantColor={currentSong.dominantColor}
+        coverUrl={getLocalCoverUri(currentSong.id) ?? currentSong.coverUrl}
         parsedLyrics={parsedLyrics}
         loading={lyricsLoading}
         activeIndex={activeLyricIndex}
@@ -599,11 +730,13 @@ export function FullScreenPlayer() {
         onSeek={seekTo}
         onTogglePlayPause={togglePlayPause}
       />
+      <SongActionSheet host="player" />
     </Modal>
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   modalContainer: {
     flex: 1,
   },
@@ -621,7 +754,7 @@ const styles = StyleSheet.create({
   },
   safeArea: {
     flex: 1,
-    backgroundColor: theme.colors.background,
+    backgroundColor: 'transparent',
     justifyContent: 'space-between',
     paddingHorizontal: theme.spacing.lg,
     paddingBottom: theme.spacing.lg,
@@ -712,6 +845,11 @@ const styles = StyleSheet.create({
   heartBtn: {
     padding: 6,
   },
+  trackActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   seekWrap: {
     marginBottom: 22,
   },
@@ -719,7 +857,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 18,
+    marginBottom: 16,
+  },
+  secondaryControlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
+    marginBottom: 14,
   },
   modeBtn: {
     width: 42,
@@ -830,3 +975,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

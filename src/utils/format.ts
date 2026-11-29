@@ -1,4 +1,4 @@
-import { CoverIconName, Song } from '../types/music';
+import type { CoverIconName, Song } from '../types/music';
 
 export interface DbSongRow {
   id: string;
@@ -8,6 +8,7 @@ export interface DbSongRow {
   track_number?: number | null;
   audio_url: string;
   cover_url: string | null;
+  dominant_color?: string | null;
   lyrics?: string | null;
   created_at: string;
 }
@@ -47,6 +48,7 @@ export function mapDbSongRow(row: DbSongRow, index: number): Song {
     trackNumber: row.track_number ?? null,
     audioUrl: row.audio_url,
     coverUrl: row.cover_url,
+    dominantColor: row.dominant_color ?? null,
     ...(row.lyrics !== undefined ? { lyrics: row.lyrics } : {}),
     createdAt: row.created_at,
     coverBg: palette.coverBg,

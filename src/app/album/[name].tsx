@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useMemo, useCallback, useEffect, useState } from 'react';
 import {
   Pressable,
   RefreshControl,
@@ -11,17 +11,21 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CoverArt } from '../../components/CoverArt';
+import { DynamicBackdrop } from '../../components/DynamicBackdrop';
 import { MiniPlayer } from '../../components/MiniPlayer';
 import { SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { supabase } from '../../lib/supabase';
 import { Song } from '../../types/music';
 import { DbSongRow, mapDbSongRow } from '../../utils/format';
 
 export default function AlbumScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { name, artist } = useLocalSearchParams<{
     name: string;
     artist?: string;
@@ -31,7 +35,7 @@ export default function AlbumScreen() {
   const albumName = rawAlbum ? decodeURIComponent(rawAlbum) : '';
   const artistParam = rawArtist ? decodeURIComponent(rawArtist) : '';
 
-  const { playQueue } = usePlayer();
+  const { playQueue, addManyToQueue } = usePlayer();
   const [songs, setSongs] = useState<Song[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -48,7 +52,7 @@ export default function AlbumScreen() {
     let query = supabase
       .from('songs')
       .select(
-        'id, title, artist, album, track_number, audio_url, cover_url, created_at'
+        'id, title, artist, album, track_number, audio_url, cover_url, dominant_color, created_at'
       )
       .ilike('album', albumName);
 
@@ -78,9 +82,18 @@ export default function AlbumScreen() {
 
   const firstSong = songs[0];
   const displayArtist = firstSong?.artist ?? artistParam ?? 'Bilinmiyor';
+  const heroDominantColor =
+    songs.find((s) => Boolean(s.dominantColor))?.dominantColor ?? null;
+  const heroFallbackCover = firstSong?.coverUrl ?? null;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <DynamicBackdrop
+        color={heroDominantColor}
+        fallbackCoverUrl={heroFallbackCover}
+        variant="header"
+        headerHeight={340}
+      />
       <View style={styles.topBar}>
         <Pressable
           onPress={() => router.back()}
@@ -140,23 +153,42 @@ export default function AlbumScreen() {
             {songs.length} şarkı · Süre çalarken hesaplanır
           </Text>
 
-          <Pressable
-            onPress={() => playQueue(songs, 0)}
-            disabled={songs.length === 0}
-            style={({ pressed }) => [
-              styles.playBtn,
-              songs.length === 0 && styles.disabledBtn,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Ionicons
-              name="play"
-              size={16}
-              color={theme.colors.background}
-              style={{ marginLeft: 2 }}
-            />
-            <Text style={styles.playBtnText}>Tümünü çal</Text>
-          </Pressable>
+          <View style={styles.heroActions}>
+            <Pressable
+              onPress={() => playQueue(songs, 0, undefined, albumName)}
+              disabled={songs.length === 0}
+              style={({ pressed }) => [
+                styles.playBtn,
+                songs.length === 0 && styles.disabledBtn,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="play"
+                size={16}
+                color={theme.colors.background}
+                style={{ marginLeft: 2 }}
+              />
+              <Text style={styles.playBtnText}>Tümünü çal</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => addManyToQueue(songs, albumName)}
+              disabled={songs.length === 0}
+              style={({ pressed }) => [
+                styles.queueAllBtn,
+                songs.length === 0 && styles.disabledBtn,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="list-outline"
+                size={16}
+                color={theme.colors.textPrimary}
+              />
+              <Text style={styles.queueAllText}>Tümünü sıraya ekle</Text>
+            </Pressable>
+          </View>
         </View>
 
         {loading && songs.length === 0 ? (
@@ -185,7 +217,9 @@ export default function AlbumScreen() {
               <View style={styles.trackRowInner}>
                 <SongRow
                   song={song}
-                  onPressOverride={() => playQueue(songs, index)}
+                  onPressOverride={() =>
+                    playQueue(songs, index, undefined, albumName)
+                  }
                 />
               </View>
             </View>
@@ -198,7 +232,8 @@ export default function AlbumScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -260,15 +295,37 @@ const styles = StyleSheet.create({
     fontSize: theme.typography.micro,
     color: theme.colors.textMuted,
   },
-  playBtn: {
+  heroActions: {
     marginTop: 16,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  playBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     backgroundColor: theme.colors.accent,
-    paddingHorizontal: 26,
+    paddingHorizontal: 24,
     paddingVertical: 11,
     borderRadius: theme.radius.full,
+  },
+  queueAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: theme.radius.full,
+  },
+  queueAllText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
   },
   playBtnText: {
     fontSize: 14,
@@ -298,3 +355,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

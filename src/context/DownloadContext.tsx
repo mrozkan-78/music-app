@@ -7,13 +7,15 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import { supabase } from '../lib/supabase';
 import { Song } from '../types/music';
+import { resolveSignedMediaUrl } from '../utils/signedMedia';
 import { useAuth } from './AuthContext';
+import { useSettings } from './SettingsContext';
 
 export interface DownloadedSongRecord {
   songId: string;
@@ -117,9 +119,13 @@ export function formatStorageBytes(bytes: number): string {
 
 export function DownloadProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  const { settings } = useSettings();
   const userKey = getUserFolderKey(user?.id);
 
   const [isOffline, setIsOffline] = useState(false);
+  const isOnCellularRef = useRef(false);
+  const wifiOnlyRef = useRef(settings.wifiOnlyDownloads);
+  wifiOnlyRef.current = settings.wifiOnlyDownloads;
   const [downloads, setDownloads] = useState<
     Record<string, DownloadedSongRecord>
   >({});
@@ -138,12 +144,14 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
   // Listen to device network connectivity
   useEffect(() => {
     const updateFromState = (state: {
+      type?: string;
       isConnected: boolean | null;
       isInternetReachable: boolean | null;
     }) => {
       const offline =
         state.isConnected === false || state.isInternetReachable === false;
       setIsOffline(offline);
+      isOnCellularRef.current = state.type === 'cellular';
     };
 
     void NetInfo.fetch()
@@ -154,6 +162,30 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubscribe();
     };
+  }, []);
+
+  const confirmCellularIfNeeded = useCallback(async (): Promise<boolean> => {
+    if (!wifiOnlyRef.current || !isOnCellularRef.current) {
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      Alert.alert(
+        'Yalnızca Wi-Fi Açık',
+        'Şu an hücresel veri kullanıyorsun. Hücresel veriyle indirmeye devam edilsin mi?',
+        [
+          {
+            text: 'Vazgeç',
+            style: 'cancel',
+            onPress: () => resolve(false),
+          },
+          {
+            text: 'Yine de indir',
+            onPress: () => resolve(true),
+          },
+        ],
+        { cancelable: true, onDismiss: () => resolve(false) }
+      );
+    });
   }, []);
 
   const persistDownloads = useCallback(
@@ -277,8 +309,11 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
     [cancelDownload]
   );
 
-  const downloadSong = useCallback(
-    async (song: Song): Promise<{ error: string | null }> => {
+  const downloadSongInternal = useCallback(
+    async (
+      song: Song,
+      skipCellularPrompt: boolean
+    ): Promise<{ error: string | null }> => {
       if (Platform.OS === 'web') {
         return {
           error: 'Çevrimdışı indirme yalnızca mobil cihazda desteklenir.',
@@ -293,12 +328,27 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
       if (activeTasksRef.current.has(song.id)) {
         return { error: null };
       }
+      if (!skipCellularPrompt) {
+        const allowed = await confirmCellularIfNeeded();
+        if (!allowed) {
+          return { error: null };
+        }
+      }
 
       const targetUserKey = userKeyRef.current;
       const stem = getSafeFileStem(song.id);
       const userDir = getUserDownloadsDirectory(targetUserKey);
       if (!userDir.exists) {
         userDir.create({ intermediates: true, idempotent: true });
+      }
+
+      const signedAudioUrl = await resolveSignedMediaUrl(song.audioUrl, {
+        forceRefresh: true,
+      });
+      if (!signedAudioUrl) {
+        return {
+          error: 'Şarkı indirme adresi alınamadı. Oturumunu kontrol edip tekrar dene.',
+        };
       }
 
       const audioDest = new File(userDir, `${stem}.mp3`);
@@ -310,7 +360,7 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
       let lastReportedPct = -1;
       setActiveDownloads((prev) => ({ ...prev, [song.id]: 0 }));
 
-      const task = new DownloadTask(song.audioUrl, audioDest, {
+      const task = new DownloadTask(signedAudioUrl, audioDest, {
         onProgress: ({ bytesWritten, totalBytes }) => {
           if (cancelledIdsRef.current.has(song.id)) return;
           const writtenNum = toSafeNumber(bytesWritten);
@@ -347,15 +397,18 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
         // Best-effort cover image download for offline artwork
         if (song.coverUrl && !cancelledIdsRef.current.has(song.id)) {
           try {
-            const coverDest = new File(userDir, `${stem}_cover.jpg`);
-            const coverFile = await File.downloadFileAsync(
-              song.coverUrl,
-              coverDest,
-              { idempotent: true }
-            );
-            if (coverFile.exists) {
-              coverDestUri = coverFile.uri;
-              totalBytes += toSafeNumber(coverFile.size);
+            const signedCoverUrl = await resolveSignedMediaUrl(song.coverUrl);
+            if (signedCoverUrl) {
+              const coverDest = new File(userDir, `${stem}_cover.jpg`);
+              const coverFile = await File.downloadFileAsync(
+                signedCoverUrl,
+                coverDest,
+                { idempotent: true }
+              );
+              if (coverFile.exists) {
+                coverDestUri = coverFile.uri;
+                totalBytes += toSafeNumber(coverFile.size);
+              }
             }
           } catch {
             // Cover download failure should not fail the song download
@@ -452,6 +505,11 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
         return { error: null };
       }
 
+      const allowed = await confirmCellularIfNeeded();
+      if (!allowed) {
+        return { error: null };
+      }
+
       // Mark queued songs at 0% so UI immediately shows progress & allows cancel
       setActiveDownloads((prev) => {
         const next = { ...prev };
@@ -473,7 +531,7 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
           });
           continue;
         }
-        const { error } = await downloadSong(song);
+        const { error } = await downloadSongInternal(song, true);
         if (error && !firstError) {
           firstError = error;
         }
@@ -481,7 +539,12 @@ export function DownloadProvider({ children }: { children: React.ReactNode }) {
 
       return { error: firstError };
     },
-    [isOffline, downloadSong]
+    [isOffline, confirmCellularIfNeeded, downloadSongInternal]
+  );
+
+  const downloadSong = useCallback(
+    (song: Song) => downloadSongInternal(song, false),
+    [downloadSongInternal]
   );
 
   const removeDownload = useCallback(

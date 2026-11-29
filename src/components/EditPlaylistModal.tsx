@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,7 +11,8 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { usePlaylists } from '../context/PlaylistContext';
 
 interface EditPlaylistModalProps {
@@ -31,6 +32,8 @@ export function EditPlaylistModal({
   initialDescription,
   onClose,
 }: EditPlaylistModalProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { updatePlaylist } = usePlaylists();
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription ?? '');
@@ -166,7 +169,8 @@ export function EditPlaylistModal({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   overlay: {
     flex: 1,
     justifyContent: 'center',
@@ -284,3 +288,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

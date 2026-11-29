@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useMemo, useEffect, useRef } from 'react';
 import { Animated, StyleSheet, View } from 'react-native';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 
 function usePulseOpacity() {
   const opacity = useRef(new Animated.Value(0.35)).current;
@@ -28,6 +29,8 @@ function usePulseOpacity() {
 }
 
 export function SongListSkeleton({ count = 4 }: { count?: number }) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const opacity = usePulseOpacity();
 
   return (
@@ -47,6 +50,8 @@ export function SongListSkeleton({ count = 4 }: { count?: number }) {
 }
 
 export function FeaturedSkeleton({ count = 3 }: { count?: number }) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const opacity = usePulseOpacity();
 
   return (
@@ -63,6 +68,8 @@ export function FeaturedSkeleton({ count = 3 }: { count?: number }) {
 }
 
 export function PlaylistListSkeleton({ count = 2 }: { count?: number }) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const opacity = usePulseOpacity();
 
   return (
@@ -80,7 +87,8 @@ export function PlaylistListSkeleton({ count = 2 }: { count?: number }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   list: {
     gap: 8,
   },
@@ -170,3 +178,4 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.surfaceElevated,
   },
 });
+}

@@ -21,16 +21,63 @@ import {
 import { supabase } from '../lib/supabase';
 import { Song } from '../types/music';
 import { DbSongRow, mapDbSongRow } from '../utils/format';
+import {
+  appendToSourceQueue,
+  clearManualQueue as clearManualQueueState,
+  createInitialQueueState,
+  cycleQueueRepeat,
+  enqueueLast,
+  enqueueManyLast,
+  enqueueNext,
+  getNextQueueState,
+  getPrevQueueState,
+  getUpcomingSourceIds,
+  hydrateQueueFromStorage,
+  jumpToManualItem,
+  jumpToUpcomingSourceItem,
+  moveManualQueueItem as moveManualQueueItemState,
+  moveUpcomingSourceItem as moveUpcomingSourceItemState,
+  PersistedQueueSnapshot,
+  QueueState,
+  removeFromManualQueue as removeFromManualQueueState,
+  removeFromUpcomingSource as removeFromUpcomingSourceState,
+  RepeatMode,
+  serializeQueueForStorage,
+  setPlaybackSource,
+  toggleQueueShuffle,
+} from '../utils/queue';
+import {
+  buildDailyMix,
+  buildRadioTracks,
+  buildSmartShuffleOrder,
+  getLocalDateKey,
+  ListeningEvent,
+  RadioSeed,
+} from '../utils/recommend';
 import { addRecentSong } from '../utils/search';
+import {
+  clearSignedMediaCache,
+  preloadSignedMediaUrls,
+  resolveSignedMediaUrl,
+} from '../utils/signedMedia';
+import { primeDominantColorCache } from '../utils/color';
 import { useAuth } from './AuthContext';
 import { useDownloads } from './DownloadContext';
+import { useSettings } from './SettingsContext';
+
+export type { RepeatMode };
 
 const SONGS_CACHE_KEY = 'music_cache_songs';
 function getFavoritesCacheKey(userId: string) {
   return `music_cache_favorites:${userId}`;
 }
+function getQueueCacheKey(userId?: string | null) {
+  return `music_queue_state:${userId ?? 'guest'}`;
+}
+function getDailyMixNonceKey(userId: string | null | undefined, dateKey: string) {
+  return `music_daily_mix_nonce:${userId ?? 'guest'}:${dateKey}`;
+}
 
-export type RepeatMode = 'off' | 'all' | 'one';
 export type SleepTimerMode = 'off' | 'timed' | 'end_of_track';
 
 export interface TopPlayedSong {
@@ -89,9 +136,40 @@ interface PlayerContextValue {
   historyLoading: boolean;
   refreshHistory: () => Promise<void>;
   clearListeningHistory: () => Promise<{ error: string | null }>;
-  playSong: (song: Song) => void;
-  playQueue: (queueSongs: Song[], startIndex?: number, playlistId?: string) => void;
-  playShuffledQueue: (queueSongs: Song[]) => void;
+  playSong: (song: Song, sourceLabel?: string) => void;
+  playQueue: (
+    queueSongs: Song[],
+    startIndex?: number,
+    playlistId?: string,
+    sourceLabel?: string
+  ) => void;
+  playShuffledQueue: (queueSongs: Song[], sourceLabel?: string) => void;
+  playSmartShuffledQueue: (
+    playlistSongs: Song[],
+    sourceLabel?: string,
+    playlistId?: string
+  ) => void;
+  startSongRadio: (song: Song) => void;
+  startArtistRadio: (artistName: string) => void;
+  dailyMixSongs: Song[];
+  dailyMixDateKey: string;
+  refreshDailyMix: () => void;
+  smartRecommendedIds: Set<string>;
+  manualQueueSongs: Song[];
+  upcomingSourceSongs: Song[];
+  queueSourceLabel: string;
+  toastMessage: string | null;
+  showToast: (message: string) => void;
+  playNext: (song: Song) => void;
+  addToQueue: (song: Song) => void;
+  addManyToQueue: (queueSongs: Song[], label?: string) => void;
+  moveManualQueueItem: (fromIndex: number, toIndex: number) => void;
+  moveUpcomingSourceItem: (fromIndex: number, toIndex: number) => void;
+  removeFromManualQueue: (index: number) => void;
+  removeFromUpcomingSource: (index: number) => void;
+  clearManualQueue: () => void;
+  jumpToManualQueue: (index: number) => void;
+  jumpToUpcomingSource: (index: number) => void;
   togglePlayPause: () => void;
   nextSong: () => void;
   prevSong: () => void;
@@ -109,11 +187,17 @@ const LOCK_SCREEN_OPTIONS: AudioLockScreenOptions = {
   seekBackwardIntervalSeconds: 10,
 };
 
-function buildLockScreenMetadata(song: Song): AudioMetadata {
+function buildLockScreenMetadata(
+  song: Song,
+  artworkOverride?: string | null
+): AudioMetadata {
+  const artwork = artworkOverride ?? song.coverUrl;
   return {
     title: song.title,
     artist: song.artist,
-    ...(song.coverUrl ? { artworkUrl: song.coverUrl } : {}),
+    ...(artwork && /^https?:\/\//i.test(artwork)
+      ? { artworkUrl: artwork }
+      : {}),
   };
 }
 
@@ -136,18 +220,20 @@ function buildShuffledList(list: Song[], anchorSongId?: string | null): Song[] {
 
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  const { settings } = useSettings();
   const {
     isOffline,
     isDownloaded,
+    downloadedList,
     getLocalAudioUri,
     getLocalCoverUri,
     getOfflineLyrics,
   } = useDownloads();
   const [songs, setSongs] = useState<Song[]>([]);
-  const [activeQueue, setActiveQueue] = useState<Song[] | null>(null);
-  const [shuffledOrder, setShuffledOrder] = useState<Song[]>([]);
-  const [isShuffle, setIsShuffle] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [queueState, setQueueState] = useState<QueueState>(() =>
+    createInitialQueueState('Ana Sayfa')
+  );
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
   const [sleepTimerEndAt, setSleepTimerEndAt] = useState<number | null>(null);
   const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<
@@ -163,15 +249,30 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [favoritesError, setFavoritesError] = useState<string | null>(null);
   const [recentlyPlayedSongs, setRecentlyPlayedSongs] = useState<Song[]>([]);
   const [topPlayedSongs, setTopPlayedSongs] = useState<TopPlayedSong[]>([]);
+  const [listeningHistory, setListeningHistory] = useState<ListeningEvent[]>(
+    []
+  );
   const [historyLoading, setHistoryLoading] = useState(false);
+  const dailyMixDateKey = getLocalDateKey();
+  const [dailyMixNonce, setDailyMixNonce] = useState(0);
+
+  const radioSeedRef = useRef<RadioSeed | null>(null);
+  const radioSeenIdsRef = useRef<Set<string>>(new Set());
+  const radioSessionKeyRef = useRef<string>('radio');
 
   const player = useAudioPlayer(null, { updateInterval: 250 });
   const status = useAudioPlayerStatus(player);
   const handledFinishRef = useRef(false);
   const currentSongIdRef = useRef<string | null>(null);
   const songsRef = useRef<Song[]>([]);
+  const songMapRef = useRef<Map<string, Song>>(new Map());
+  const queueStateRef = useRef<QueueState>(queueState);
+  const queueHydratedUserRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lockScreenActiveRef = useRef(false);
   const androidNotifAskedRef = useRef(false);
+  const retriedSessionIdRef = useRef<number>(-1);
+  const lastPlaybackReqIdRef = useRef<number>(0);
   const prevUserIdRef = useRef<string | null>(user?.id ?? null);
   const baseVolumeRef = useRef(1);
   const isFadingRef = useRef(false);
@@ -183,6 +284,53 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const loggedSessionIdRef = useRef<number | null>(null);
   const activePlaylistIdRef = useRef<string | null>(null);
 
+  const isShuffle = queueState.isShuffle;
+  const repeatMode = queueState.repeatMode;
+
+  const showToast = useCallback((message: string) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToastMessage(message);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMessage(null);
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const registerSongs = useCallback((list: readonly Song[]) => {
+    const map = songMapRef.current;
+    for (const s of list) {
+      map.set(s.id, s);
+    }
+  }, []);
+
+  const commitQueueState = useCallback(
+    (updater: QueueState | ((prev: QueueState) => QueueState)) => {
+      setQueueState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        queueStateRef.current = next;
+        const snapshot = serializeQueueForStorage(next);
+        void AsyncStorage.setItem(
+          getQueueCacheKey(user?.id),
+          JSON.stringify(snapshot)
+        ).catch(() => {});
+        return next;
+      });
+    },
+    [user?.id]
+  );
+
+  useEffect(() => {
+    queueStateRef.current = queueState;
+  }, [queueState]);
+
   useEffect(() => {
     sleepTimerEndAtRef.current = sleepTimerEndAt;
   }, [sleepTimerEndAt]);
@@ -193,28 +341,99 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     songsRef.current = songs;
-  }, [songs]);
-
-  const baseList = useMemo(
-    () => (activeQueue && activeQueue.length > 0 ? activeQueue : songs),
-    [activeQueue, songs]
-  );
-
-  const effectiveList = useMemo(() => {
-    if (!isShuffle) return baseList;
-    if (shuffledOrder.length === baseList.length && shuffledOrder.length > 0) {
-      return shuffledOrder;
-    }
-    return baseList;
-  }, [isShuffle, shuffledOrder, baseList]);
+    registerSongs(songs);
+  }, [songs, registerSongs]);
 
   useEffect(() => {
-    if (isShuffle) {
-      setShuffledOrder(buildShuffledList(baseList, currentSongIdRef.current));
-    } else {
-      setShuffledOrder([]);
+    registerSongs(favoriteSongs);
+  }, [favoriteSongs, registerSongs]);
+
+  useEffect(() => {
+    registerSongs(recentlyPlayedSongs);
+  }, [recentlyPlayedSongs, registerSongs]);
+
+  useEffect(() => {
+    registerSongs(downloadedList.map((d) => d.song));
+  }, [downloadedList, registerSongs]);
+
+  // Restore per-user queue from AsyncStorage once songs are available
+  useEffect(() => {
+    const userKey = user?.id ?? 'guest';
+    if (songs.length === 0 && downloadedList.length === 0) return;
+    if (queueHydratedUserRef.current === userKey) return;
+    queueHydratedUserRef.current = userKey;
+
+    const availableIds = new Set<string>(songMapRef.current.keys());
+
+    void AsyncStorage.getItem(getQueueCacheKey(user?.id))
+      .then((raw) => {
+        if (!raw) {
+          if (songs.length > 0 && queueStateRef.current.sourceList.length === 0) {
+            const ids = songs.map((s) => s.id);
+            const init = setPlaybackSource(
+              createInitialQueueState('Ana Sayfa'),
+              ids,
+              0,
+              'Ana Sayfa'
+            );
+            queueStateRef.current = init;
+            setQueueState(init);
+          }
+          return;
+        }
+        const parsed = JSON.parse(raw) as Partial<PersistedQueueSnapshot>;
+        const restored = hydrateQueueFromStorage(parsed, availableIds);
+        queueStateRef.current = restored;
+        setQueueState(restored);
+
+        if (restored.currentId && !status.playing) {
+          const restoredSong = songMapRef.current.get(restored.currentId);
+          if (restoredSong) {
+            setCurrentSong(restoredSong);
+            const localUri = getLocalAudioUri(restoredSong.id);
+            if (localUri) {
+              player.replace(localUri);
+            } else if (!isOffline && user) {
+              void resolveSignedMediaUrl(restoredSong.audioUrl).then(
+                (signed) => {
+                  if (signed && currentSongIdRef.current === restoredSong.id) {
+                    player.replace(signed);
+                  }
+                }
+              );
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }, [
+    user,
+    songs,
+    downloadedList.length,
+    status.playing,
+    getLocalAudioUri,
+    isOffline,
+    player,
+  ]);
+
+  const manualQueueSongs = useMemo<Song[]>(() => {
+    const out: Song[] = [];
+    for (const id of queueState.manualQueue) {
+      const s = songMapRef.current.get(id);
+      if (s) out.push(s);
     }
-  }, [isShuffle, baseList]);
+    return out;
+  }, [queueState.manualQueue, songs, favoriteSongs, downloadedList]);
+
+  const upcomingSourceSongs = useMemo<Song[]>(() => {
+    const ids = getUpcomingSourceIds(queueState);
+    const out: Song[] = [];
+    for (const id of ids) {
+      const s = songMapRef.current.get(id);
+      if (s) out.push(s);
+    }
+    return out;
+  }, [queueState, songs, favoriteSongs, downloadedList]);
 
   useEffect(() => {
     setAudioModeAsync({
@@ -227,13 +446,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const activateOrUpdateLockScreen = useCallback(
-    (song: Song) => {
+    (song: Song, artworkOverride?: string | null) => {
       if (Platform.OS === 'android' && !androidNotifAskedRef.current) {
         androidNotifAskedRef.current = true;
         void requestNotificationPermissionsAsync().catch(() => {});
       }
 
-      const metadata = buildLockScreenMetadata(song);
+      const metadata = buildLockScreenMetadata(song, artworkOverride);
       try {
         if (!lockScreenActiveRef.current) {
           player.setActiveForLockScreen(true, metadata, LOCK_SCREEN_OPTIONS);
@@ -390,6 +609,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setIsFullPlayerOpen(false);
       setRecentlyPlayedSongs([]);
       setTopPlayedSongs([]);
+      setListeningHistory([]);
+      radioSeedRef.current = null;
+      radioSeenIdsRef.current.clear();
       activePlaylistIdRef.current = null;
     }
   }, [user, player, clearLockScreen, cancelSleepTimer]);
@@ -425,7 +647,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     const { data, error } = await supabase
       .from('songs')
-      .select('id, title, artist, album, track_number, audio_url, cover_url, lyrics, created_at')
+      .select('id, title, artist, album, track_number, audio_url, cover_url, dominant_color, lyrics, created_at')
       .order('created_at', { ascending: true })
       .order('title', { ascending: true });
 
@@ -440,7 +662,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
 
     const mapped = ((data ?? []) as DbSongRow[]).map(mapDbSongRow);
+    primeDominantColorCache(mapped);
     setSongs(mapped);
+    if (user) {
+      void preloadSignedMediaUrls(mapped.map((s) => s.coverUrl));
+    }
     void AsyncStorage.setItem(SONGS_CACHE_KEY, JSON.stringify(mapped)).catch(
       () => {}
     );
@@ -448,14 +674,21 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     if (!currentSongIdRef.current && mapped.length > 0) {
       const initial = mapped[0];
       const localUri = getLocalAudioUri(initial.id);
-      if (localUri || !isOffline) {
+      if (localUri) {
         setCurrentSong(initial);
-        player.replace(localUri ?? initial.audioUrl);
+        player.replace(localUri);
+      } else if (!isOffline && user) {
+        setCurrentSong(initial);
+        void resolveSignedMediaUrl(initial.audioUrl).then((signedUrl) => {
+          if (signedUrl && currentSongIdRef.current === initial.id) {
+            player.replace(signedUrl);
+          }
+        });
       }
     }
 
     setSongsLoading(false);
-  }, [player, getLocalAudioUri, isOffline]);
+  }, [player, getLocalAudioUri, isOffline, user]);
 
   const fetchFavorites = useCallback(async () => {
     if (!user) {
@@ -577,6 +810,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     setRecentlyPlayedSongs(recentList);
     setTopPlayedSongs(topList);
+    setListeningHistory(
+      rows.map((r) => ({
+        songId: r.song_id,
+        playedAt: r.played_at,
+        listenedSeconds: r.listened_seconds,
+      }))
+    );
     setHistoryLoading(false);
   }, [user]);
 
@@ -598,6 +838,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     setRecentlyPlayedSongs([]);
     setTopPlayedSongs([]);
+    setListeningHistory([]);
     return { error: null };
   }, [user]);
 
@@ -618,10 +859,70 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     [favoriteSongs]
   );
 
+  // Hydrate daily mix refresh nonce for today so the list stays fixed during the day
+  useEffect(() => {
+    let cancelled = false;
+    void AsyncStorage.getItem(getDailyMixNonceKey(user?.id, dailyMixDateKey))
+      .then((raw) => {
+        if (cancelled) return;
+        const parsed = raw ? Number.parseInt(raw, 10) : 0;
+        setDailyMixNonce(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+      })
+      .catch(() => {
+        if (!cancelled) setDailyMixNonce(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, dailyMixDateKey]);
+
+  const effectiveHistory = useMemo(
+    () => (settings.recordListeningHistory ? listeningHistory : []),
+    [settings.recordListeningHistory, listeningHistory]
+  );
+
+  const dailyMixSongs = useMemo(
+    () =>
+      buildDailyMix({
+        songs,
+        history: effectiveHistory,
+        favoriteIds,
+        userId: user?.id,
+        dateKey: dailyMixDateKey,
+        refreshNonce: dailyMixNonce,
+        limit: 24,
+      }),
+    [songs, effectiveHistory, favoriteIds, user?.id, dailyMixDateKey, dailyMixNonce]
+  );
+
+  const refreshDailyMix = useCallback(() => {
+    setDailyMixNonce((prev) => {
+      const next = prev + 1;
+      void AsyncStorage.setItem(
+        getDailyMixNonceKey(user?.id, dailyMixDateKey),
+        String(next)
+      ).catch(() => {});
+      return next;
+    });
+    showToast('Senin için listesi yenilendi');
+  }, [user?.id, dailyMixDateKey, showToast]);
+
+  const smartRecommendedIds = useMemo(
+    () => new Set(queueState.smartRecommendedIds),
+    [queueState.smartRecommendedIds]
+  );
+
   const duration = status.duration > 0 ? status.duration : 0;
   const currentTime = Number.isFinite(status.currentTime)
     ? Math.max(0, status.currentTime)
     : 0;
+
+  // Clear signed media cache on sign-out
+  useEffect(() => {
+    if (!user) {
+      clearSignedMediaCache();
+    }
+  }, [user]);
 
   const switchToSong = useCallback(
     (song: Song) => {
@@ -640,11 +941,29 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
       handledFinishRef.current = false;
       playSessionIdRef.current += 1;
+      const reqId = ++lastPlaybackReqIdRef.current;
       setCurrentSong(resolvedSong);
-      player.replace(localAudioUri ?? song.audioUrl);
-      activateOrUpdateLockScreen(resolvedSong);
-      player.play();
       void addRecentSong(user?.id, resolvedSong);
+
+      if (localAudioUri) {
+        player.replace(localAudioUri);
+        activateOrUpdateLockScreen(resolvedSong, localCoverUri);
+        player.play();
+        return;
+      }
+
+      void Promise.all([
+        resolveSignedMediaUrl(song.audioUrl),
+        localCoverUri
+          ? Promise.resolve(localCoverUri)
+          : resolveSignedMediaUrl(song.coverUrl),
+      ]).then(([signedAudioUrl, signedCoverUrl]) => {
+        if (reqId !== lastPlaybackReqIdRef.current) return;
+        if (!signedAudioUrl) return;
+        player.replace(signedAudioUrl);
+        activateOrUpdateLockScreen(resolvedSong, signedCoverUrl);
+        player.play();
+      });
     },
     [
       player,
@@ -658,11 +977,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   );
 
   const playSong = useCallback(
-    (song: Song) => {
+    (song: Song, sourceLabel = 'Ana Sayfa') => {
       if (isOffline && !isDownloaded(song.id)) {
         return;
       }
-      setActiveQueue(null);
+      registerSongs([song]);
       activePlaylistIdRef.current = null;
       if (currentSong?.id === song.id) {
         if (status.playing) {
@@ -677,28 +996,50 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
-      if (isShuffle) {
-        setShuffledOrder(buildShuffledList(songsRef.current, song.id));
-      }
+      const catalog = songsRef.current;
+      const playableCatalog = isOffline
+        ? catalog.filter((s) => isDownloaded(s.id))
+        : catalog;
+      const sourceListSongs = playableCatalog.some((s) => s.id === song.id)
+        ? playableCatalog
+        : [song, ...playableCatalog];
+      const startIdx = sourceListSongs.findIndex((s) => s.id === song.id);
+      radioSeedRef.current = null;
+      radioSeenIdsRef.current.clear();
+      commitQueueState((prev) =>
+        setPlaybackSource(
+          prev,
+          sourceListSongs.map((s) => s.id),
+          Math.max(0, startIdx),
+          sourceLabel
+        )
+      );
       switchToSong(song);
     },
     [
       isOffline,
       isDownloaded,
+      registerSongs,
       currentSong,
       status.playing,
       duration,
       currentTime,
-      isShuffle,
       player,
       activateOrUpdateLockScreen,
+      commitQueueState,
       switchToSong,
     ]
   );
 
   const playQueue = useCallback(
-    (queueSongs: Song[], startIndex = 0, playlistId?: string) => {
+    (
+      queueSongs: Song[],
+      startIndex = 0,
+      playlistId?: string,
+      sourceLabel = 'Playlist'
+    ) => {
       if (queueSongs.length === 0) return;
+      registerSongs(queueSongs);
       const playableQueue = isOffline
         ? queueSongs.filter((s) => isDownloaded(s.id))
         : queueSongs;
@@ -713,36 +1054,357 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           ? mappedStartIdx
           : Math.max(0, Math.min(startIndex, playableQueue.length - 1));
       const startSong = playableQueue[safeIndex];
-      setActiveQueue(playableQueue);
+      radioSeedRef.current = null;
+      radioSeenIdsRef.current.clear();
       activePlaylistIdRef.current = playlistId ?? null;
-      if (isShuffle) {
-        setShuffledOrder(buildShuffledList(playableQueue, startSong.id));
-      }
+      commitQueueState((prev) =>
+        setPlaybackSource(
+          prev,
+          playableQueue.map((s) => s.id),
+          safeIndex,
+          sourceLabel
+        )
+      );
       switchToSong(startSong);
     },
-    [isOffline, isDownloaded, isShuffle, switchToSong]
+    [isOffline, isDownloaded, registerSongs, commitQueueState, switchToSong]
   );
 
   const playShuffledQueue = useCallback(
-    (queueSongs: Song[]) => {
+    (queueSongs: Song[], sourceLabel = 'Karışık') => {
+      registerSongs(queueSongs);
       const playableQueue = isOffline
         ? queueSongs.filter((s) => isDownloaded(s.id))
         : queueSongs;
       if (playableQueue.length === 0) return;
-      const shuffled = buildShuffledList(playableQueue);
-      setActiveQueue(playableQueue);
+      radioSeedRef.current = null;
+      radioSeenIdsRef.current.clear();
       activePlaylistIdRef.current = null;
-      setIsShuffle(true);
-      setShuffledOrder(shuffled);
-      switchToSong(shuffled[0]);
+      const nextQueue = setPlaybackSource(
+        queueStateRef.current,
+        playableQueue.map((s) => s.id),
+        0,
+        sourceLabel,
+        { forceShuffle: true }
+      );
+      commitQueueState(nextQueue);
+      const firstSong =
+        (nextQueue.currentId && songMapRef.current.get(nextQueue.currentId)) ||
+        playableQueue[0];
+      switchToSong(firstSong);
     },
-    [isOffline, isDownloaded, switchToSong]
+    [isOffline, isDownloaded, registerSongs, commitQueueState, switchToSong]
+  );
+
+  const playSmartShuffledQueue = useCallback(
+    (
+      playlistSongs: Song[],
+      sourceLabel = 'Akıllı Karışık',
+      playlistId?: string
+    ) => {
+      registerSongs(playlistSongs);
+      const playablePlaylist = isOffline
+        ? playlistSongs.filter((s) => isDownloaded(s.id))
+        : playlistSongs;
+      if (playablePlaylist.length === 0) return;
+
+      const playableCatalog = isOffline
+        ? songsRef.current.filter((s) => isDownloaded(s.id))
+        : songsRef.current;
+
+      const { orderedIds, recommendedIds } = buildSmartShuffleOrder({
+        playlistSongs: playablePlaylist,
+        catalog: playableCatalog,
+        history: effectiveHistory,
+        favoriteIds,
+        interval: 4,
+        seedKey: `smart:${Date.now()}`,
+      });
+
+      if (orderedIds.length === 0) return;
+
+      radioSeedRef.current = null;
+      radioSeenIdsRef.current.clear();
+      activePlaylistIdRef.current = playlistId ?? null;
+
+      const nextQueue = setPlaybackSource(
+        queueStateRef.current,
+        orderedIds,
+        0,
+        `${sourceLabel} · Akıllı Karışık`,
+        {
+          forceShuffle: false,
+          smartRecommendedIds: recommendedIds,
+        }
+      );
+      commitQueueState(nextQueue);
+      const firstSong =
+        (nextQueue.currentId && songMapRef.current.get(nextQueue.currentId)) ||
+        playablePlaylist[0];
+      switchToSong(firstSong);
+      showToast(
+        recommendedIds.length > 0
+          ? `Akıllı karıştır başlatıldı (+${recommendedIds.length} öneri)`
+          : 'Akıllı karıştır başlatıldı'
+      );
+    },
+    [
+      isOffline,
+      isDownloaded,
+      registerSongs,
+      listeningHistory,
+      favoriteIds,
+      commitQueueState,
+      switchToSong,
+      showToast,
+    ]
+  );
+
+  const startRadioWithSeed = useCallback(
+    (seed: RadioSeed, label: string, initialSeedSong?: Song) => {
+      const playableCatalog = isOffline
+        ? songsRef.current.filter((s) => isDownloaded(s.id))
+        : songsRef.current;
+
+      const excludeIds = new Set<string>();
+      if (initialSeedSong) {
+        excludeIds.add(initialSeedSong.id);
+      }
+
+      const sessionKey = `radio:${Date.now()}`;
+      const similar = buildRadioTracks({
+        seed,
+        songs: playableCatalog,
+        history: effectiveHistory,
+        favoriteIds,
+        excludeIds,
+        count: 12,
+        seedKey: sessionKey,
+      });
+
+      const initialTracks = initialSeedSong
+        ? [initialSeedSong, ...similar]
+        : similar;
+      if (initialTracks.length === 0) {
+        showToast('Radyo için çalınabilir şarkı bulunamadı');
+        return;
+      }
+
+      registerSongs(initialTracks);
+      radioSeedRef.current = seed;
+      radioSessionKeyRef.current = sessionKey;
+      radioSeenIdsRef.current = new Set(initialTracks.map((s) => s.id));
+      activePlaylistIdRef.current = null;
+
+      const nextQueue = setPlaybackSource(
+        queueStateRef.current,
+        initialTracks.map((s) => s.id),
+        0,
+        label,
+        { forceShuffle: false }
+      );
+      commitQueueState(nextQueue);
+      switchToSong(initialTracks[0]);
+      showToast(`${label} başlatıldı`);
+    },
+    [
+      isOffline,
+      isDownloaded,
+      listeningHistory,
+      favoriteIds,
+      registerSongs,
+      commitQueueState,
+      switchToSong,
+      showToast,
+    ]
+  );
+
+  const startSongRadio = useCallback(
+    (song: Song) => {
+      if (isOffline && !isDownloaded(song.id)) {
+        showToast('Çevrimdışı modda yalnızca indirilen şarkılar çalınabilir');
+        return;
+      }
+      startRadioWithSeed({ type: 'song', song }, `Radyo · ${song.title}`, song);
+    },
+    [isOffline, isDownloaded, startRadioWithSeed, showToast]
+  );
+
+  const startArtistRadio = useCallback(
+    (artistName: string) => {
+      const trimmed = artistName.trim();
+      if (!trimmed) return;
+      startRadioWithSeed(
+        { type: 'artist', artistName: trimmed },
+        `Radyo · ${trimmed}`
+      );
+    },
+    [startRadioWithSeed]
+  );
+
+  // Auto-refill active Radio when <= 3 upcoming source tracks remain
+  useEffect(() => {
+    const activeSeed = radioSeedRef.current;
+    if (!activeSeed) return;
+
+    const remainingUpcoming =
+      queueState.sourceOrder.length - 1 - Math.max(-1, queueState.sourceIndex);
+    if (remainingUpcoming > 3) return;
+
+    const playableCatalog = isOffline
+      ? songsRef.current.filter((s) => isDownloaded(s.id))
+      : songsRef.current;
+
+    const excludeIds = new Set<string>([
+      ...radioSeenIdsRef.current,
+      ...queueState.sourceOrder,
+      ...(queueState.currentId ? [queueState.currentId] : []),
+    ]);
+
+    const moreTracks = buildRadioTracks({
+      seed: activeSeed,
+      songs: playableCatalog,
+      history: effectiveHistory,
+      favoriteIds,
+      excludeIds,
+      count: 8,
+      seedKey: radioSessionKeyRef.current,
+    });
+
+    if (moreTracks.length === 0) return;
+
+    registerSongs(moreTracks);
+    for (const track of moreTracks) {
+      radioSeenIdsRef.current.add(track.id);
+    }
+    commitQueueState((prev) =>
+      appendToSourceQueue(
+        prev,
+        moreTracks.map((s) => s.id)
+      )
+    );
+  }, [
+    queueState.sourceIndex,
+    queueState.sourceOrder,
+    queueState.currentId,
+    isOffline,
+    isDownloaded,
+    listeningHistory,
+    favoriteIds,
+    registerSongs,
+    commitQueueState,
+  ]);
+
+  const playNext = useCallback(
+    (song: Song) => {
+      registerSongs([song]);
+      commitQueueState((prev) => enqueueNext(prev, song.id));
+      showToast(`"${song.title}" sonra çalınacak`);
+    },
+    [registerSongs, commitQueueState, showToast]
+  );
+
+  const addToQueue = useCallback(
+    (song: Song) => {
+      registerSongs([song]);
+      commitQueueState((prev) => enqueueLast(prev, song.id));
+      showToast(`"${song.title}" sıraya eklendi`);
+    },
+    [registerSongs, commitQueueState, showToast]
+  );
+
+  const addManyToQueue = useCallback(
+    (queueSongs: Song[], label?: string) => {
+      if (queueSongs.length === 0) return;
+      registerSongs(queueSongs);
+      commitQueueState((prev) =>
+        enqueueManyLast(
+          prev,
+          queueSongs.map((s) => s.id)
+        )
+      );
+      showToast(
+        label
+          ? `${label} sıraya eklendi (${queueSongs.length} şarkı)`
+          : `${queueSongs.length} şarkı sıraya eklendi`
+      );
+    },
+    [registerSongs, commitQueueState, showToast]
+  );
+
+  const moveManualQueueItem = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      commitQueueState((prev) =>
+        moveManualQueueItemState(prev, fromIndex, toIndex)
+      );
+    },
+    [commitQueueState]
+  );
+
+  const moveUpcomingSourceItem = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      commitQueueState((prev) =>
+        moveUpcomingSourceItemState(prev, fromIndex, toIndex)
+      );
+    },
+    [commitQueueState]
+  );
+
+  const removeFromManualQueue = useCallback(
+    (index: number) => {
+      commitQueueState((prev) => removeFromManualQueueState(prev, index));
+    },
+    [commitQueueState]
+  );
+
+  const removeFromUpcomingSource = useCallback(
+    (index: number) => {
+      commitQueueState((prev) => removeFromUpcomingSourceState(prev, index));
+    },
+    [commitQueueState]
+  );
+
+  const clearManualQueue = useCallback(() => {
+    commitQueueState((prev) => clearManualQueueState(prev));
+    showToast('Sıradakiler temizlendi');
+  }, [commitQueueState, showToast]);
+
+  const jumpToManualQueue = useCallback(
+    (index: number) => {
+      const { state: nextState, targetId } = jumpToManualItem(
+        queueStateRef.current,
+        index
+      );
+      if (!targetId) return;
+      const target = songMapRef.current.get(targetId);
+      if (!target) return;
+      if (isOffline && !isDownloaded(target.id)) return;
+      commitQueueState(nextState);
+      switchToSong(target);
+    },
+    [isOffline, isDownloaded, commitQueueState, switchToSong]
+  );
+
+  const jumpToUpcomingSource = useCallback(
+    (index: number) => {
+      const { state: nextState, targetId } = jumpToUpcomingSourceItem(
+        queueStateRef.current,
+        index
+      );
+      if (!targetId) return;
+      const target = songMapRef.current.get(targetId);
+      if (!target) return;
+      if (isOffline && !isDownloaded(target.id)) return;
+      commitQueueState(nextState);
+      switchToSong(target);
+    },
+    [isOffline, isDownloaded, commitQueueState, switchToSong]
   );
 
   const togglePlayPause = useCallback(() => {
     if (!currentSong) {
-      if (effectiveList.length > 0) {
-        switchToSong(effectiveList[0]);
+      if (songsRef.current.length > 0) {
+        playSong(songsRef.current[0], 'Ana Sayfa');
       }
       return;
     }
@@ -758,38 +1420,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
   }, [
     currentSong,
-    effectiveList,
+    playSong,
     status.playing,
     duration,
     currentTime,
     player,
     activateOrUpdateLockScreen,
-    switchToSong,
   ]);
 
   const nextSong = useCallback(() => {
-    if (effectiveList.length === 0) return;
-    const idx = currentSong
-      ? effectiveList.findIndex((s) => s.id === currentSong.id)
-      : -1;
-    const nextIdx = (idx + 1) % effectiveList.length;
-
-    if (nextIdx === 0 && isShuffle && baseList.length > 1) {
-      const reshuffled = buildShuffledList(baseList);
-      const next =
-        reshuffled[0].id === currentSong?.id && reshuffled.length > 1
-          ? reshuffled[1]
-          : reshuffled[0];
-      setShuffledOrder(buildShuffledList(baseList, next.id));
-      switchToSong(next);
-      return;
-    }
-
-    switchToSong(effectiveList[nextIdx]);
-  }, [effectiveList, baseList, currentSong, isShuffle, switchToSong]);
+    const { state: nextState, nextId } = getNextQueueState(
+      queueStateRef.current,
+      { autoAdvance: false }
+    );
+    if (!nextId) return;
+    const target = songMapRef.current.get(nextId);
+    if (!target) return;
+    if (isOffline && !isDownloaded(target.id)) return;
+    commitQueueState(nextState);
+    switchToSong(target);
+  }, [isOffline, isDownloaded, commitQueueState, switchToSong]);
 
   const prevSong = useCallback(() => {
-    if (effectiveList.length === 0) return;
     if (currentTime > 3) {
       void Promise.resolve(player.seekTo(0)).catch(() => {});
       if (!status.playing) {
@@ -800,18 +1452,24 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }
       return;
     }
-    const idx = currentSong
-      ? effectiveList.findIndex((s) => s.id === currentSong.id)
-      : 0;
-    const prevIdx = (idx - 1 + effectiveList.length) % effectiveList.length;
-    switchToSong(effectiveList[prevIdx]);
+    const { state: prevState, prevId } = getPrevQueueState(
+      queueStateRef.current
+    );
+    if (!prevId) return;
+    const target = songMapRef.current.get(prevId);
+    if (!target) return;
+    if (isOffline && !isDownloaded(target.id)) return;
+    commitQueueState(prevState);
+    switchToSong(target);
   }, [
-    effectiveList,
     currentSong,
     currentTime,
     status.playing,
     player,
     activateOrUpdateLockScreen,
+    isOffline,
+    isDownloaded,
+    commitQueueState,
     switchToSong,
   ]);
 
@@ -824,16 +1482,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleShuffle = useCallback(() => {
-    setIsShuffle((prev) => !prev);
-  }, []);
+    commitQueueState((prev) => toggleQueueShuffle(prev));
+  }, [commitQueueState]);
 
   const cycleRepeatMode = useCallback(() => {
-    setRepeatMode((prev) => {
-      if (prev === 'off') return 'all';
-      if (prev === 'all') return 'one';
-      return 'off';
-    });
-  }, []);
+    commitQueueState((prev) => cycleQueueRepeat(prev));
+  }, [commitQueueState]);
 
   const openFullPlayer = useCallback(() => {
     if (currentSong) {
@@ -933,6 +1587,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!user || !currentSong || !status.playing) return;
+    if (!settings.recordListeningHistory) return;
     if (loggedSessionIdRef.current === playSessionIdRef.current) return;
 
     const thresholdSec = duration > 0 ? Math.min(30, duration * 0.5) : 30;
@@ -964,7 +1619,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         .eq('id', playlistId)
         .eq('user_id', userId);
     }
-  }, [user, currentSong, status.playing, currentTime, duration, fetchHistory]);
+  }, [
+    user,
+    currentSong,
+    status.playing,
+    settings.recordListeningHistory,
+    currentTime,
+    duration,
+    fetchHistory,
+  ]);
 
   useEffect(() => {
     if (status.didJustFinish && !handledFinishRef.current) {
@@ -986,35 +1649,32 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (effectiveList.length === 0) return;
+      const {
+        state: nextState,
+        nextId,
+        shouldStop,
+      } = getNextQueueState(queueStateRef.current, { autoAdvance: true });
 
-      const idx = currentSong
-        ? effectiveList.findIndex((s) => s.id === currentSong.id)
-        : -1;
-      const isLast = idx === -1 || idx >= effectiveList.length - 1;
-
-      if (!isLast) {
-        switchToSong(effectiveList[idx + 1]);
-        return;
-      }
-
-      if (repeatMode === 'all') {
-        if (isShuffle && baseList.length > 1) {
-          const reshuffled = buildShuffledList(baseList);
-          const next =
-            reshuffled[0].id === currentSong?.id && reshuffled.length > 1
-              ? reshuffled[1]
-              : reshuffled[0];
-          setShuffledOrder(buildShuffledList(baseList, next.id));
-          switchToSong(next);
-        } else {
-          switchToSong(effectiveList[0]);
+      if (shouldStop || !nextId) {
+        if (settings.continueWithRadio && currentSong) {
+          startRadioWithSeed(
+            { type: 'song', song: currentSong },
+            `Radyo · ${currentSong.title}`
+          );
+          return;
         }
+        player.pause();
         return;
       }
 
-      // repeatMode === 'off' and last track finished -> stop cleanly
-      player.pause();
+      const nextTrack = songMapRef.current.get(nextId);
+      if (!nextTrack || (isOffline && !isDownloaded(nextTrack.id))) {
+        player.pause();
+        return;
+      }
+
+      commitQueueState(nextState);
+      switchToSong(nextTrack);
     } else if (!status.didJustFinish) {
       handledFinishRef.current = false;
     }
@@ -1023,13 +1683,33 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     sleepTimerMode,
     finishSleepTimerAndPause,
     repeatMode,
-    effectiveList,
-    baseList,
+    settings.continueWithRadio,
     currentSong,
-    isShuffle,
+    startRadioWithSeed,
+    isOffline,
+    isDownloaded,
+    commitQueueState,
     player,
     switchToSong,
   ]);
+
+  // Retry once with a fresh signed URL if playback fails (e.g. expired signed URL)
+  useEffect(() => {
+    if (!status.error || !currentSong || isOffline) return;
+    if (getLocalAudioUri(currentSong.id)) return;
+    const sessionId = playSessionIdRef.current;
+    if (retriedSessionIdRef.current === sessionId) return;
+    retriedSessionIdRef.current = sessionId;
+
+    const targetSong = currentSong;
+    void resolveSignedMediaUrl(targetSong.audioUrl, {
+      forceRefresh: true,
+    }).then((freshUrl) => {
+      if (!freshUrl || currentSongIdRef.current !== targetSong.id) return;
+      player.replace(freshUrl);
+      player.play();
+    });
+  }, [status.error, currentSong, isOffline, getLocalAudioUri, player]);
 
   const value = useMemo<PlayerContextValue>(
     () => ({
@@ -1069,6 +1749,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playSong,
       playQueue,
       playShuffledQueue,
+      playSmartShuffledQueue,
+      startSongRadio,
+      startArtistRadio,
+      dailyMixSongs,
+      dailyMixDateKey,
+      refreshDailyMix,
+      smartRecommendedIds,
+      manualQueueSongs,
+      upcomingSourceSongs,
+      queueSourceLabel: queueState.sourceLabel,
+      toastMessage,
+      showToast,
+      playNext,
+      addToQueue,
+      addManyToQueue,
+      moveManualQueueItem,
+      moveUpcomingSourceItem,
+      removeFromManualQueue,
+      removeFromUpcomingSource,
+      clearManualQueue,
+      jumpToManualQueue,
+      jumpToUpcomingSource,
       togglePlayPause,
       nextSong,
       prevSong,
@@ -1113,6 +1815,28 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playSong,
       playQueue,
       playShuffledQueue,
+      playSmartShuffledQueue,
+      startSongRadio,
+      startArtistRadio,
+      dailyMixSongs,
+      dailyMixDateKey,
+      refreshDailyMix,
+      smartRecommendedIds,
+      manualQueueSongs,
+      upcomingSourceSongs,
+      queueState.sourceLabel,
+      toastMessage,
+      showToast,
+      playNext,
+      addToQueue,
+      addManyToQueue,
+      moveManualQueueItem,
+      moveUpcomingSourceItem,
+      removeFromManualQueue,
+      removeFromUpcomingSource,
+      clearManualQueue,
+      jumpToManualQueue,
+      jumpToUpcomingSource,
       togglePlayPause,
       nextSong,
       prevSong,

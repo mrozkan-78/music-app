@@ -1,19 +1,26 @@
-import React from 'react';
+import React, { useMemo, useRef } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useHorizontalSwipe } from '../hooks/useHorizontalSwipe';
+import { buildMiniPlayerTint } from '../utils/color';
 import { formatDuration } from '../utils/format';
+import { triggerHaptic } from '../utils/haptics';
 import { CoverArt } from './CoverArt';
 import { SeekBar } from './SeekBar';
 
 export function MiniPlayer() {
+  const { theme, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     currentSong,
     isPlaying,
@@ -30,12 +37,40 @@ export function MiniPlayer() {
     prevSong,
     seekTo,
   } = usePlayer();
+  const isScrubbingRef = useRef(false);
+
+  const { translateX, panHandlers } = useHorizontalSwipe({
+    threshold: 56,
+    maxDrag: 88,
+    canStartSwipe: () => !isScrubbingRef.current,
+    onSwipeLeft: () => {
+      triggerHaptic('medium');
+      nextSong();
+    },
+    onSwipeRight: () => {
+      triggerHaptic('medium');
+      prevSong();
+    },
+  });
 
   if (!currentSong) return null;
 
+  const tintedBg = buildMiniPlayerTint(
+    currentSong.dominantColor,
+    theme.colors.surfaceElevated,
+    isDark
+  );
+
   return (
     <View style={styles.wrapper}>
-      <View style={styles.card}>
+      <Animated.View
+        collapsable={false}
+        {...panHandlers}
+        style={[
+          styles.card,
+          { backgroundColor: tintedBg, transform: [{ translateX }] },
+        ]}
+      >
         <View style={styles.content}>
           <Pressable
             onPress={openFullPlayer}
@@ -143,13 +178,17 @@ export function MiniPlayer() {
           currentTime={currentTime}
           duration={duration}
           onSeek={seekTo}
+          onDraggingChange={(dragging) => {
+            isScrubbingRef.current = dragging;
+          }}
         />
-      </View>
+      </Animated.View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   wrapper: {
     paddingHorizontal: theme.spacing.md,
     paddingBottom: theme.spacing.sm,
@@ -233,3 +272,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

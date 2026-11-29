@@ -14,6 +14,7 @@ export interface Song {
   trackNumber: number | null;
   audioUrl: string;
   coverUrl: string | null;
+  dominantColor?: string | null;
   lyrics?: string | null;
   createdAt?: string;
   coverBg: string;
@@ -38,6 +39,7 @@ export interface PlaylistCoverItem {
 export interface PlaylistCollaborator {
   userId: string;
   displayName: string;
+  avatarPath?: string | null;
   joinedAt: string;
 }
 

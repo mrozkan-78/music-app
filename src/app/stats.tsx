@@ -14,7 +14,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { CoverArt } from '../components/CoverArt';
 import { MiniPlayer } from '../components/MiniPlayer';
 import { StateView } from '../components/StateView';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import { supabase } from '../lib/supabase';
@@ -97,6 +98,8 @@ function getHourIcon(hour: number): keyof typeof Ionicons.glyphMap {
 }
 
 export default function ListeningStatsScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { user, isLoading: authLoading } = useAuth();
   const { songs, playSong } = usePlayer();
 
@@ -473,7 +476,8 @@ export default function ListeningStatsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -768,3 +772,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

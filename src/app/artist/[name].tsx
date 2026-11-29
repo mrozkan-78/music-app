@@ -12,12 +12,14 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CoverArt } from '../../components/CoverArt';
+import { DynamicBackdrop } from '../../components/DynamicBackdrop';
 import { MiniPlayer } from '../../components/MiniPlayer';
 import { SectionHeader } from '../../components/SectionHeader';
 import { SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { supabase } from '../../lib/supabase';
@@ -42,12 +44,14 @@ function getInitials(name: string): string {
 }
 
 export default function ArtistScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { name } = useLocalSearchParams<{ name: string }>();
   const rawName = Array.isArray(name) ? name[0] : name;
   const artistName = rawName ? decodeURIComponent(rawName) : '';
 
   const { user } = useAuth();
-  const { playQueue, playShuffledQueue } = usePlayer();
+  const { playQueue, playShuffledQueue, startArtistRadio } = usePlayer();
 
   const [artistProfile, setArtistProfile] = useState<ArtistProfile | null>(null);
   const [songs, setSongs] = useState<Song[]>([]);
@@ -73,7 +77,7 @@ export default function ArtistScreen() {
       supabase
         .from('songs')
         .select(
-          'id, title, artist, album, track_number, audio_url, cover_url, created_at'
+          'id, title, artist, album, track_number, audio_url, cover_url, dominant_color, created_at'
         )
         .ilike('artist', artistName)
         .order('created_at', { ascending: true }),
@@ -168,9 +172,21 @@ export default function ArtistScreen() {
   }, [songs]);
 
   const displayName = artistProfile?.name ?? artistName;
+  const heroDominantColor =
+    popularSongs.find((s) => Boolean(s.dominantColor))?.dominantColor ?? null;
+  const heroFallbackCover =
+    artistProfile?.imageUrl ??
+    popularSongs.find((s) => Boolean(s.coverUrl))?.coverUrl ??
+    null;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <DynamicBackdrop
+        color={heroDominantColor}
+        fallbackCoverUrl={heroFallbackCover}
+        variant="header"
+        headerHeight={320}
+      />
       <View style={styles.topBar}>
         <Pressable
           onPress={() => router.back()}
@@ -263,6 +279,25 @@ export default function ArtistScreen() {
               />
               <Text style={styles.shuffleBtnText}>Karıştır</Text>
             </Pressable>
+
+            <Pressable
+              onPress={() => startArtistRadio(displayName)}
+              disabled={popularSongs.length === 0}
+              style={({ pressed }) => [
+                styles.shuffleBtn,
+                popularSongs.length === 0 && styles.disabledBtn,
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Sanatçı radyosunu başlat"
+            >
+              <Ionicons
+                name="radio-outline"
+                size={16}
+                color={theme.colors.accent}
+              />
+              <Text style={styles.shuffleBtnText}>Radyo</Text>
+            </Pressable>
           </View>
         </View>
 
@@ -352,7 +387,8 @@ export default function ArtistScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -500,3 +536,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

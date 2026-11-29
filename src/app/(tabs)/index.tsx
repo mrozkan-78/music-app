@@ -7,16 +7,22 @@ import {
   Text,
   View,
 } from 'react-native';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CoverArt } from '../../components/CoverArt';
+import { PlaylistCover } from '../../components/PlaylistCover';
 import { SectionHeader } from '../../components/SectionHeader';
 import { FeaturedSkeleton, SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
+import { useSongActions } from '../../context/SongActionsContext';
+import { PlaylistCoverItem } from '../../types/music';
+import { triggerHaptic } from '../../utils/haptics';
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -27,7 +33,10 @@ function getGreeting(): string {
 }
 
 export default function HomeScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { user } = useAuth();
+  const { openSongActions } = useSongActions();
   const {
     songs,
     songsLoading,
@@ -37,9 +46,23 @@ export default function HomeScreen() {
     topPlayedSongs,
     historyLoading,
     refreshHistory,
+    dailyMixSongs,
+    refreshDailyMix,
     playSong,
+    playQueue,
     currentSong,
   } = usePlayer();
+
+  const dailyMixCovers = useMemo<PlaylistCoverItem[]>(
+    () =>
+      dailyMixSongs.slice(0, 4).map((s) => ({
+        coverUrl: s.coverUrl,
+        coverBg: s.coverBg,
+        coverAccent: s.coverAccent,
+        icon: s.icon,
+      })),
+    [dailyMixSongs]
+  );
 
   const newlyAddedSongs = useMemo(() => {
     return [...songs].sort((a, b) => {
@@ -101,6 +124,96 @@ export default function HomeScreen() {
           />
         ) : (
           <>
+            {dailyMixSongs.length > 0 ? (
+              <View style={styles.section}>
+                <Pressable
+                  onPress={() => router.push('/for-you')}
+                  onLongPress={() => {
+                    if (dailyMixSongs[0]) openSongActions(dailyMixSongs[0]);
+                  }}
+                  delayLongPress={300}
+                  style={({ pressed }) => [
+                    styles.forYouCard,
+                    pressed && styles.cardPressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Senin için günlük karışık listeyi aç"
+                >
+                  <PlaylistCover
+                    covers={dailyMixCovers}
+                    fallbackBg="#1A2421"
+                    fallbackAccent={theme.colors.accent}
+                    size={76}
+                    borderRadius={theme.radius.md}
+                  />
+
+                  <View style={styles.forYouMeta}>
+                    <View style={styles.forYouBadgeRow}>
+                      <Ionicons
+                        name="sparkles"
+                        size={12}
+                        color={theme.colors.accent}
+                      />
+                      <Text style={styles.forYouBadge}>Günlük Karışık</Text>
+                    </View>
+                    <Text style={styles.forYouTitle}>Senin için</Text>
+                    <Text numberOfLines={1} style={styles.forYouSubtitle}>
+                      {dailyMixSongs.length} parça ·{' '}
+                      {dailyMixSongs
+                        .slice(0, 2)
+                        .map((s) => s.artist)
+                        .join(', ')}
+                    </Text>
+                  </View>
+
+                  <View style={styles.forYouActions}>
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic('light');
+                        refreshDailyMix();
+                      }}
+                      hitSlop={8}
+                      style={({ pressed }) => [
+                        styles.forYouRefreshBtn,
+                        pressed && styles.cardPressed,
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Senin için listesini yenile"
+                    >
+                      <Ionicons
+                        name="refresh-outline"
+                        size={17}
+                        color={theme.colors.textPrimary}
+                      />
+                    </Pressable>
+
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic('medium');
+                        playQueue(dailyMixSongs, 0, undefined, 'Senin için');
+                      }}
+                      hitSlop={6}
+                      style={({ pressed }) => [
+                        styles.forYouPlayBtn,
+                        pressed && styles.cardPressed,
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Senin için listesini çal"
+                    >
+                      <Ionicons
+                        name="play"
+                        size={18}
+                        color={theme.colors.background}
+                        style={{ marginLeft: 2 }}
+                      />
+                    </Pressable>
+                  </View>
+                </Pressable>
+              </View>
+            ) : null}
+
             {user && recentlyPlayedSongs.length > 0 ? (
               <View style={styles.section}>
                 <SectionHeader
@@ -118,6 +231,8 @@ export default function HomeScreen() {
                       <Pressable
                         key={`recent-${song.id}`}
                         onPress={() => playSong(song)}
+                        onLongPress={() => openSongActions(song)}
+                        delayLongPress={300}
                         style={({ pressed }) => [
                           styles.card,
                           pressed && styles.cardPressed,
@@ -168,6 +283,8 @@ export default function HomeScreen() {
                       <Pressable
                         key={`top-${song.id}`}
                         onPress={() => playSong(song)}
+                        onLongPress={() => openSongActions(song)}
+                        delayLongPress={300}
                         style={({ pressed }) => [
                           styles.card,
                           pressed && styles.cardPressed,
@@ -217,6 +334,8 @@ export default function HomeScreen() {
                     <Pressable
                       key={`new-${song.id}`}
                       onPress={() => playSong(song)}
+                      onLongPress={() => openSongActions(song)}
+                      delayLongPress={300}
                       style={({ pressed }) => [
                         styles.card,
                         pressed && styles.cardPressed,
@@ -284,7 +403,8 @@ export default function HomeScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -365,4 +485,64 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.background,
   },
+  forYouCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.lg,
+    padding: 12,
+    gap: 12,
+  },
+  forYouMeta: {
+    flex: 1,
+  },
+  forYouBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  forYouBadge: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: theme.colors.accent,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  forYouTitle: {
+    marginTop: 2,
+    fontSize: 17,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  forYouSubtitle: {
+    marginTop: 2,
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+  },
+  forYouActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  forYouRefreshBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  forYouPlayBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
+}

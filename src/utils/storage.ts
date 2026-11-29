@@ -39,7 +39,9 @@ export function sanitizeStorageFilename(
   fallbackExt: string
 ): string {
   const cleanFallback = fallbackExt.replace(/^\.+/, '').toLowerCase() || 'bin';
-  const trimmed = rawName.trim();
+  // Strip any directory/path traversal segments (/, \, ..) before extracting extension
+  const leaf = rawName.trim().split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const trimmed = leaf.replace(/^\.+/, '');
   const lastDot = trimmed.lastIndexOf('.');
 
   let base = trimmed;
@@ -76,26 +78,29 @@ export function buildUniqueStoragePath(
   return `${folder}/${Date.now()}_${randomHex(8)}_${safeName}`;
 }
 
-const SONGS_PUBLIC_MARKER = '/storage/v1/object/public/songs/';
+const SONGS_BUCKET_URL_REGEX =
+  /^https?:\/\/[^/]+\/storage\/v1\/object\/(?:public|sign)\/songs\/([^?#]+)/i;
 
 /**
- * Extracts the object path inside the `songs` bucket from a Supabase public URL.
- * Returns null if the URL does not belong to the `songs` bucket.
+ * Extracts the object path inside the `songs` bucket from either a stored bucket path
+ * or a legacy Supabase public/signed URL. Returns null for external URLs or local URIs.
  */
 export function extractSongsBucketPath(
-  publicUrl: string | null | undefined
+  value: string | null | undefined
 ): string | null {
-  if (!publicUrl) return null;
-  const idx = publicUrl.indexOf(SONGS_PUBLIC_MARKER);
-  if (idx === -1) return null;
-
-  const afterMarker = publicUrl.slice(idx + SONGS_PUBLIC_MARKER.length);
-  const withoutQuery = afterMarker.split(/[?#]/)[0];
-  if (!withoutQuery) return null;
-
-  try {
-    return decodeURIComponent(withoutQuery);
-  } catch {
-    return withoutQuery;
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed || /^(?:file|content|ph|assets-library|blob|data):/i.test(trimmed)) {
+    return null;
   }
+  const match = trimmed.match(SONGS_BUCKET_URL_REGEX);
+  if (match) {
+    try {
+      return decodeURIComponent(match[1]).replace(/^\/+/, '');
+    } catch {
+      return match[1].replace(/^\/+/, '');
+    }
+  }
+  if (/^https?:\/\//i.test(trimmed)) return null;
+  return trimmed.replace(/^\/+/, '');
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,13 +14,16 @@ import * as Linking from 'expo-linking';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { supabase } from '../../lib/supabase';
 import { validateEmail } from '../../utils/validation';
 
 const RESEND_COOLDOWN_SEC = 60;
 
 export default function ForgotPasswordScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
   const [cooldownSec, setCooldownSec] = useState(0);
@@ -206,7 +209,8 @@ export default function ForgotPasswordScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -336,3 +340,4 @@ const styles = StyleSheet.create({
     color: theme.colors.background,
   },
 });
+}

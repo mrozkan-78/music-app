@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 
 interface StateViewProps {
   icon: keyof typeof Ionicons.glyphMap;
@@ -22,6 +23,8 @@ export function StateView({
   tone = 'neutral',
   compact = false,
 }: StateViewProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const iconColor =
     tone === 'error'
       ? theme.colors.danger
@@ -57,7 +60,8 @@ export function StateView({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   card: {
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.lg,
@@ -115,3 +119,4 @@ const styles = StyleSheet.create({
     opacity: 0.74,
   },
 });
+}

@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
+import { useSignedMediaUrl } from '../utils/signedMedia';
 
 interface CoverArtProps {
   backgroundColor: string;
@@ -19,9 +21,13 @@ export function CoverArt({
   coverUrl,
   icon = 'musical-notes',
   size = 48,
-  borderRadius = theme.radius.sm,
+  borderRadius = 8,
   isActive = false,
 }: CoverArtProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const resolvedCoverUrl = useSignedMediaUrl(coverUrl);
+
   return (
     <View
       style={[
@@ -35,9 +41,9 @@ export function CoverArt({
         },
       ]}
     >
-      {coverUrl ? (
+      {resolvedCoverUrl ? (
         <Image
-          source={{ uri: coverUrl }}
+          source={{ uri: resolvedCoverUrl }}
           style={{ width: size, height: size, borderRadius }}
           resizeMode="cover"
         />
@@ -65,7 +71,8 @@ export function CoverArt({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   container: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -77,3 +84,4 @@ const styles = StyleSheet.create({
     opacity: 0.14,
   },
 });
+}

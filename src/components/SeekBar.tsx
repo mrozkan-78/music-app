@@ -6,7 +6,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { formatDuration } from '../utils/format';
 
 interface SeekBarProps {
@@ -26,6 +27,8 @@ export function SeekBar({
   showTimestamps = false,
   onDraggingChange,
 }: SeekBarProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [isDragging, setIsDragging] = useState(false);
   const [scrubTime, setScrubTime] = useState(0);
 
@@ -152,7 +155,8 @@ export function SeekBar({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   compactRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -241,3 +245,4 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
 });
+}

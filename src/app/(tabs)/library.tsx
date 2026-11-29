@@ -11,6 +11,7 @@ import {
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Avatar } from '../../components/Avatar';
 import { CoverArt } from '../../components/CoverArt';
 import { CreatePlaylistModal } from '../../components/CreatePlaylistModal';
 import { PlaylistCover } from '../../components/PlaylistCover';
@@ -21,7 +22,8 @@ import {
 } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import {
   formatStorageBytes,
@@ -107,6 +109,8 @@ function sortItems<
 }
 
 export default function LibraryScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     user,
     profile,
@@ -370,6 +374,25 @@ export default function LibraryScreen() {
         }
       >
         <View style={styles.headerRow}>
+          {user ? (
+            <Pressable
+              onPress={() => router.push('/(tabs)/profile')}
+              hitSlop={6}
+              style={({ pressed }) => [
+                { marginRight: 10 },
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Profili aç"
+            >
+              <Avatar
+                avatarPath={profile?.avatar_path}
+                name={profile?.full_name}
+                email={user.email}
+                size={36}
+              />
+            </Pressable>
+          ) : null}
           <View style={styles.headerText}>
             <Text style={styles.pageTitle}>Kitaplık</Text>
             <Text style={styles.stats}>
@@ -851,7 +874,8 @@ export default function LibraryScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -1274,3 +1298,4 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
 });
+}

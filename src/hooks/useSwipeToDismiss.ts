@@ -8,7 +8,8 @@ interface UseSwipeToDismissOptions {
   onClose: () => void;
   /**
    * Optional gate checked before claiming a vertical downward swipe.
-   * Return false while scrubbing a slider or when an inner list is scrolled down.
+   * Return false while scrubbing a slider, swiping cover art horizontally,
+   * or when an inner list is scrolled down.
    */
   canStartDismiss?: () => boolean;
   /**
@@ -25,6 +26,8 @@ export function useSwipeToDismiss({
   claimOnStart = true,
 }: UseSwipeToDismissOptions) {
   const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
+  const dismissLockedRef = useRef(false);
+
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -32,6 +35,7 @@ export function useSwipeToDismiss({
   canStartRef.current = canStartDismiss;
 
   const animateClose = useCallback(() => {
+    dismissLockedRef.current = false;
     Animated.timing(translateY, {
       toValue: SCREEN_HEIGHT,
       duration: 210,
@@ -46,6 +50,7 @@ export function useSwipeToDismiss({
 
   useEffect(() => {
     if (visible) {
+      dismissLockedRef.current = false;
       translateY.setValue(SCREEN_HEIGHT);
       Animated.timing(translateY, {
         toValue: 0,
@@ -58,33 +63,57 @@ export function useSwipeToDismiss({
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () =>
-          claimOnStart ? (canStartRef.current ? canStartRef.current() : true) : false,
+        onStartShouldSetPanResponder: () => {
+          dismissLockedRef.current = false;
+          return claimOnStart
+            ? canStartRef.current
+              ? canStartRef.current()
+              : true
+            : false;
+        },
         onMoveShouldSetPanResponder: (_evt, gestureState) => {
           const allowed = canStartRef.current ? canStartRef.current() : true;
           return (
             allowed &&
-            gestureState.dy > 8 &&
-            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.2
+            gestureState.dy > 6 &&
+            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.15
           );
         },
         onMoveShouldSetPanResponderCapture: (_evt, gestureState) => {
           const allowed = canStartRef.current ? canStartRef.current() : true;
           return (
             allowed &&
-            gestureState.dy > 12 &&
-            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.4
+            gestureState.dy > 10 &&
+            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.35
           );
         },
+        onPanResponderGrant: () => {
+          dismissLockedRef.current = false;
+        },
         onPanResponderMove: (_evt, gestureState) => {
-          if (gestureState.dy > 0) {
+          // Only lock and move vertically once downward movement dominates horizontal movement.
+          if (
+            !dismissLockedRef.current &&
+            gestureState.dy > 6 &&
+            Math.abs(gestureState.dy) > Math.abs(gestureState.dx) * 1.15
+          ) {
+            dismissLockedRef.current = true;
+          }
+
+          if (dismissLockedRef.current && gestureState.dy > 0) {
             translateY.setValue(gestureState.dy);
-          } else {
+          } else if (gestureState.dy <= 0) {
             translateY.setValue(0);
           }
         },
         onPanResponderRelease: (_evt, gestureState) => {
-          if (gestureState.dy > 80 || gestureState.vy > 0.5) {
+          const wasLocked = dismissLockedRef.current;
+          dismissLockedRef.current = false;
+
+          if (
+            (wasLocked || gestureState.dy > 18) &&
+            (gestureState.dy > 80 || (gestureState.vy > 0.5 && gestureState.dy > 24))
+          ) {
             animateCloseRef.current();
           } else {
             Animated.spring(translateY, {
@@ -95,11 +124,15 @@ export function useSwipeToDismiss({
           }
         },
         onPanResponderTerminate: () => {
+          dismissLockedRef.current = false;
           Animated.spring(translateY, {
             toValue: 0,
             useNativeDriver: true,
           }).start();
         },
+        // Yield before vertical lock so child horizontal gestures (e.g. cover swipe) can claim cleanly;
+        // once vertically locked, keep ownership until release.
+        onPanResponderTerminationRequest: () => !dismissLockedRef.current,
       }),
     [translateY, claimOnStart]
   );

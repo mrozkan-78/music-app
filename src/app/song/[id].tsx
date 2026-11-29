@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,12 +9,15 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { supabase } from '../../lib/supabase';
 import { DbSongRow, mapDbSongRow } from '../../utils/format';
 
 export default function SongDeepLinkScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { id } = useLocalSearchParams<{ id: string }>();
   const songId = Array.isArray(id) ? id[0] : id;
 
@@ -93,7 +96,8 @@ export default function SongDeepLinkScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -131,3 +135,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

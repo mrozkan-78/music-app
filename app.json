@@ -45,7 +45,14 @@
           "backgroundColor": "#0A0A0C"
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Profil fotoğrafı çekmek için kameraya erişim gerekiyor.",
+          "photosPermission": "Profil ve kapak fotoğrafı seçmek için fotoğraf galerisine erişim gerekiyor."
+        }
+      ]
     ]
   }
 }

@@ -1,9 +1,54 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { PlaylistCoverItem } from '../types/music';
+import { useSignedMediaUrl } from '../utils/signedMedia';
 import { CoverArt } from './CoverArt';
+
+function CollageCell({
+  cell,
+  size,
+  iconSize,
+}: {
+  cell: PlaylistCoverItem | null;
+  size: number;
+  iconSize: number;
+}) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+  const resolvedUri = useSignedMediaUrl(cell?.coverUrl);
+
+  return (
+    <View
+      style={[
+        styles.cell,
+        {
+          width: size,
+          height: size,
+          backgroundColor: cell ? cell.coverBg : theme.colors.surfaceElevated,
+        },
+      ]}
+    >
+      {resolvedUri ? (
+        <Image
+          source={{ uri: resolvedUri }}
+          style={{ width: size, height: size }}
+          resizeMode="cover"
+        />
+      ) : cell ? (
+        <Ionicons name={cell.icon} size={iconSize} color={cell.coverAccent} />
+      ) : (
+        <Ionicons
+          name="musical-note"
+          size={Math.max(10, iconSize - 2)}
+          color={theme.colors.textMuted}
+        />
+      )}
+    </View>
+  );
+}
 
 interface PlaylistCoverProps {
   covers: PlaylistCoverItem[];
@@ -18,8 +63,10 @@ export function PlaylistCover({
   fallbackBg,
   fallbackAccent,
   size = 48,
-  borderRadius = theme.radius.sm,
+  borderRadius = 8,
 }: PlaylistCoverProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   if (covers.length === 0) {
     return (
       <CoverArt
@@ -67,43 +114,14 @@ export function PlaylistCover({
       ]}
     >
       {cells.map((cell, idx) => (
-        <View
-          key={idx}
-          style={[
-            styles.cell,
-            {
-              width: half,
-              height: half,
-              backgroundColor: cell ? cell.coverBg : theme.colors.surfaceElevated,
-            },
-          ]}
-        >
-          {cell?.coverUrl ? (
-            <Image
-              source={{ uri: cell.coverUrl }}
-              style={{ width: half, height: half }}
-              resizeMode="cover"
-            />
-          ) : cell ? (
-            <Ionicons
-              name={cell.icon}
-              size={iconSize}
-              color={cell.coverAccent}
-            />
-          ) : (
-            <Ionicons
-              name="musical-note"
-              size={Math.max(10, iconSize - 2)}
-              color={theme.colors.textMuted}
-            />
-          )}
-        </View>
+        <CollageCell key={idx} cell={cell} size={half} iconSize={iconSize} />
       ))}
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -118,3 +136,4 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
 });
+}

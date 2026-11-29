@@ -8,25 +8,35 @@ import React, {
   useState,
 } from 'react';
 import { Session, User } from '@supabase/supabase-js';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { supabase } from '../lib/supabase';
 import { parseRecoveryUrl } from '../utils/recoveryUrl';
+import { validateBio } from '../utils/validation';
 import {
   deleteAccountRefreshToken,
+  deleteLocalAccountAvatar,
   getAccountRefreshToken,
   getActiveSessionUserId,
+  getExistingLocalAccountAvatarUri,
   getSavedAccounts,
   removeSavedAccountCompletely,
   saveAccountRefreshToken,
   SavedAccount,
+  saveLocalAccountAvatar,
   setActiveSessionUserId,
   upsertSavedAccount,
 } from '../utils/savedAccounts';
+import {
+  invalidateSignedMediaUrl,
+  resolveSignedMediaUrl,
+} from '../utils/signedMedia';
 
 export interface UserProfile {
   id: string;
   full_name: string | null;
   username: string | null;
   bio: string | null;
+  avatar_path: string | null;
   favorites_pinned_at: string | null;
   favorites_last_played_at: string | null;
   created_at?: string;
@@ -60,6 +70,10 @@ interface AuthContextValue {
   completePasswordReset: (
     newPassword: string
   ) => Promise<{ error: string | null }>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ error: string | null }>;
   clearRecoveryState: () => void;
   signIn: (email: string, password: string) => Promise<AuthResult>;
   signInWithSavedAccount: (
@@ -74,6 +88,11 @@ interface AuthContextValue {
   signOut: () => Promise<{ error: string | null }>;
   signOutCompletely: () => Promise<{ error: string | null }>;
   updateProfile: (input: ProfileUpdateInput) => Promise<{ error: string | null }>;
+  updateAvatar: (
+    localImageUri: string,
+    onProgress?: (percent: number) => void
+  ) => Promise<{ error: string | null }>;
+  removeAvatar: () => Promise<{ error: string | null }>;
   setFavoritesPinned: (
     pinnedAt: string | null
   ) => Promise<{ error: string | null }>;
@@ -173,19 +192,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const { data, error } = await supabase
       .from('profiles')
       .select(
-        'id, full_name, username, bio, favorites_pinned_at, favorites_last_played_at, created_at, updated_at'
+        'id, full_name, username, bio, avatar_path, favorites_pinned_at, favorites_last_played_at, created_at, updated_at'
       )
       .eq('id', userId)
       .maybeSingle();
 
     if (!error && data) {
-      setProfile(data as UserProfile);
+      const loaded = data as UserProfile;
+      setProfile(loaded);
+
+      // Keep local thumbnail in sync for the signed-out "Bu hesapla devam et" card
+      if (loaded.avatar_path && !getExistingLocalAccountAvatarUri(userId)) {
+        void (async () => {
+          const signed = await resolveSignedMediaUrl(loaded.avatar_path, {
+            bucket: 'avatars',
+          });
+          if (!signed) return;
+          const localUri = await saveLocalAccountAvatar(userId, signed);
+          if (!localUri) return;
+          const existingAccounts = await getSavedAccounts();
+          const currentAcc = existingAccounts.find((a) => a.userId === userId);
+          if (currentAcc) {
+            const nextAccounts = await upsertSavedAccount({
+              userId,
+              email: currentAcc.email,
+              fullName: loaded.full_name ?? currentAcc.fullName,
+              username: loaded.username ?? currentAcc.username,
+              localAvatarUri: localUri,
+            });
+            setSavedAccounts(nextAccounts);
+          }
+        })();
+      }
     } else if (!error && !data) {
       setProfile({
         id: userId,
         full_name: null,
         username: null,
         bio: null,
+        avatar_path: null,
         favorites_pinned_at: null,
         favorites_last_played_at: null,
       });
@@ -547,6 +592,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: 'Kullanıcı adı en az 3 karakter olmalıdır.' };
       }
 
+      const bioError = validateBio(input.bio);
+      if (bioError) {
+        return { error: bioError };
+      }
+
       const payload = {
         id: userId,
         full_name: input.full_name.trim() || null,
@@ -558,7 +608,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .from('profiles')
         .upsert(payload)
         .select(
-          'id, full_name, username, bio, favorites_pinned_at, favorites_last_played_at, created_at, updated_at'
+          'id, full_name, username, bio, avatar_path, favorites_pinned_at, favorites_last_played_at, created_at, updated_at'
         )
         .single();
 
@@ -588,6 +638,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               full_name: null,
               username: null,
               bio: null,
+              avatar_path: null,
               favorites_pinned_at: pinnedAt,
               favorites_last_played_at: null,
             }
@@ -619,6 +670,213 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .upsert({ id: userId, favorites_last_played_at: now });
   }, [session?.user?.id]);
 
+  const updateAvatar = useCallback(
+    async (
+      localImageUri: string,
+      onProgress?: (percent: number) => void
+    ): Promise<{ error: string | null }> => {
+      const currentUser = session?.user;
+      if (!currentUser?.id) {
+        return { error: 'Profil fotoğrafı yüklemek için giriş yap.' };
+      }
+
+      let context: ReturnType<typeof ImageManipulator.manipulate> | null = null;
+      let rendered: Awaited<
+        ReturnType<ReturnType<typeof ImageManipulator.manipulate>['renderAsync']>
+      > | null = null;
+
+      try {
+        onProgress?.(20);
+        // Resize to 512x512 JPEG — re-encoding strips EXIF & GPS location metadata
+        context = ImageManipulator.manipulate(localImageUri);
+        context.resize({ width: 512, height: 512 });
+        rendered = await context.renderAsync();
+        const saved = await rendered.saveAsync({
+          format: SaveFormat.JPEG,
+          compress: 0.85,
+        });
+
+        onProgress?.(45);
+        const response = await fetch(saved.uri);
+        if (!response.ok) {
+          return { error: 'Seçilen görsel okunamadı.' };
+        }
+        const arrayBuffer = await response.arrayBuffer();
+        if (arrayBuffer.byteLength > 5 * 1024 * 1024) {
+          return { error: 'Görsel boyutu 5 MB sınırını aşıyor.' };
+        }
+
+        const newPath = `${currentUser.id}/${Date.now()}.jpg`;
+        const oldPath = profile?.avatar_path ?? null;
+
+        onProgress?.(70);
+        const { error: uploadError } = await supabase.storage
+          .from('avatars')
+          .upload(newPath, arrayBuffer, {
+            contentType: 'image/jpeg',
+            upsert: false,
+          });
+
+        if (uploadError) {
+          return {
+            error:
+              uploadError.message || 'Profil fotoğrafı yüklenemedi. Tekrar dene.',
+          };
+        }
+
+        onProgress?.(85);
+        const { error: dbError } = await supabase
+          .from('profiles')
+          .upsert({ id: currentUser.id, avatar_path: newPath });
+
+        if (dbError) {
+          await supabase.storage.from('avatars').remove([newPath]);
+          return { error: 'Profil güncellenemedi. Lütfen tekrar dene.' };
+        }
+
+        if (oldPath && oldPath !== newPath) {
+          invalidateSignedMediaUrl(oldPath, 'avatars');
+          await supabase.storage.from('avatars').remove([oldPath]);
+        }
+
+        // Save compact local copy for signed-out "Bu hesapla devam et" card
+        const localThumbUri = await saveLocalAccountAvatar(
+          currentUser.id,
+          saved.uri
+        );
+        if (currentUser.email) {
+          const updatedAccounts = await upsertSavedAccount({
+            userId: currentUser.id,
+            email: currentUser.email,
+            fullName: profile?.full_name ?? null,
+            username: profile?.username ?? null,
+            localAvatarUri: localThumbUri,
+          });
+          setSavedAccounts(updatedAccounts);
+        }
+
+        setProfile((prev) =>
+          prev
+            ? { ...prev, avatar_path: newPath }
+            : {
+                id: currentUser.id,
+                full_name: null,
+                username: null,
+                bio: null,
+                avatar_path: newPath,
+                favorites_pinned_at: null,
+                favorites_last_played_at: null,
+              }
+        );
+
+        onProgress?.(100);
+        return { error: null };
+      } catch {
+        return {
+          error: 'Profil fotoğrafı işlenemedi. Lütfen başka bir görsel dene.',
+        };
+      } finally {
+        try {
+          rendered?.release();
+        } catch {
+          // Ignore
+        }
+        try {
+          context?.release();
+        } catch {
+          // Ignore
+        }
+      }
+    },
+    [session?.user, profile]
+  );
+
+  const removeAvatar = useCallback(async (): Promise<{
+    error: string | null;
+  }> => {
+    const currentUser = session?.user;
+    if (!currentUser?.id) {
+      return { error: 'Oturum bulunamadı.' };
+    }
+
+    const oldPath = profile?.avatar_path ?? null;
+    const { error: dbError } = await supabase
+      .from('profiles')
+      .upsert({ id: currentUser.id, avatar_path: null });
+
+    if (dbError) {
+      return { error: 'Profil fotoğrafı kaldırılamadı. Tekrar dene.' };
+    }
+
+    if (oldPath) {
+      invalidateSignedMediaUrl(oldPath, 'avatars');
+      await supabase.storage.from('avatars').remove([oldPath]);
+    }
+
+    await deleteLocalAccountAvatar(currentUser.id);
+    if (currentUser.email) {
+      const updatedAccounts = await upsertSavedAccount({
+        userId: currentUser.id,
+        email: currentUser.email,
+        fullName: profile?.full_name ?? null,
+        username: profile?.username ?? null,
+        localAvatarUri: null,
+      });
+      setSavedAccounts(updatedAccounts);
+    }
+
+    setProfile((prev) => (prev ? { ...prev, avatar_path: null } : prev));
+    return { error: null };
+  }, [session?.user, profile]);
+
+  const changePassword = useCallback(
+    async (
+      currentPassword: string,
+      newPassword: string
+    ): Promise<{ error: string | null }> => {
+      const currentUser = session?.user;
+      if (!currentUser?.email) {
+        return { error: 'Şifre değiştirmek için oturum açık olmalıdır.' };
+      }
+      if (!currentPassword) {
+        return { error: 'Mevcut şifreni girmelisin.' };
+      }
+      if (newPassword.length < 8) {
+        return { error: 'Yeni şifre en az 8 karakter olmalıdır.' };
+      }
+      if (newPassword === currentPassword) {
+        return { error: 'Yeni şifre mevcut şifrenle aynı olamaz.' };
+      }
+
+      const { error: verifyError } = await supabase.auth.signInWithPassword({
+        email: currentUser.email,
+        password: currentPassword,
+      });
+
+      if (verifyError) {
+        return { error: 'Mevcut şifre hatalı.' };
+      }
+
+      const { data: updatedData, error: updateError } =
+        await supabase.auth.updateUser({ password: newPassword });
+
+      if (updateError) {
+        return { error: mapAuthError(updateError.message) };
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData.session) {
+        setSession(sessionData.session);
+        await syncSavedAccountForSession(sessionData.session, profile);
+      } else if (updatedData.user) {
+        // Keep current session reference
+      }
+
+      return { error: null };
+    },
+    [session?.user, profile, syncSavedAccountForSession]
+  );
+
   const refreshProfile = useCallback(async () => {
     if (session?.user?.id) {
       await fetchProfile(session.user.id);
@@ -638,6 +896,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       savedAccounts,
       processRecoveryUrl,
       completePasswordReset,
+      changePassword,
       clearRecoveryState,
       signIn,
       signInWithSavedAccount,
@@ -646,6 +905,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signOut,
       signOutCompletely,
       updateProfile,
+      updateAvatar,
+      removeAvatar,
       setFavoritesPinned,
       touchFavoritesPlayed,
       refreshProfile,
@@ -661,6 +922,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       savedAccounts,
       processRecoveryUrl,
       completePasswordReset,
+      changePassword,
       clearRecoveryState,
       signIn,
       signInWithSavedAccount,
@@ -669,6 +931,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signOut,
       signOutCompletely,
       updateProfile,
+      updateAvatar,
+      removeAvatar,
       setFavoritesPinned,
       touchFavoritesPlayed,
       refreshProfile,

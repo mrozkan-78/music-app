@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { useDownloads } from '../context/DownloadContext';
 import { Song } from '../types/music';
 
@@ -14,6 +15,8 @@ export function DownloadButton({
   song,
   variant = 'icon',
 }: DownloadButtonProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     isOffline,
     activeDownloads,
@@ -141,7 +144,8 @@ export function DownloadButton({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   iconBtn: {
     padding: 4,
   },
@@ -198,3 +202,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

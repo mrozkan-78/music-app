@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { useMemo, memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -15,10 +15,12 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { useSwipeToDismiss } from '../hooks/useSwipeToDismiss';
 import { formatDuration } from '../utils/format';
 import { LyricLine, ParsedLyrics } from '../utils/lyrics';
+import { DynamicBackdrop } from './DynamicBackdrop';
 
 const AUTO_SCROLL_RESUME_MS = 4000;
 
@@ -35,6 +37,8 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
   isPast,
   onSelect,
 }: SyncedLyricRowProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const handlePress = useCallback(() => {
     onSelect(item.timeSec);
   }, [item.timeSec, onSelect]);
@@ -88,6 +92,8 @@ interface LyricsModalProps {
   onClose: () => void;
   songTitle: string;
   songArtist: string;
+  dominantColor?: string | null;
+  coverUrl?: string | null;
   parsedLyrics: ParsedLyrics;
   loading: boolean;
   activeIndex: number;
@@ -103,6 +109,8 @@ export function LyricsModal({
   onClose,
   songTitle,
   songArtist,
+  dominantColor,
+  coverUrl,
   parsedLyrics,
   loading,
   activeIndex,
@@ -112,6 +120,8 @@ export function LyricsModal({
   onSeek,
   onTogglePlayPause,
 }: LyricsModalProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const listRef = useRef<FlatList<LyricLine>>(null);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasVisibleRef = useRef(false);
@@ -267,6 +277,11 @@ export function LyricsModal({
           {...panHandlers}
           style={[styles.animatedRoot, { transform: [{ translateY }] }]}
         >
+          <DynamicBackdrop
+            color={dominantColor}
+            fallbackCoverUrl={coverUrl}
+            variant="full"
+          />
           <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
             <View
               onTouchStart={() => {
@@ -414,7 +429,8 @@ export function LyricsModal({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   modalContainer: {
     flex: 1,
   },
@@ -432,7 +448,7 @@ const styles = StyleSheet.create({
   },
   container: {
     flex: 1,
-    backgroundColor: theme.colors.background,
+    backgroundColor: 'transparent',
   },
   headerWrap: {
     alignItems: 'center',
@@ -597,3 +613,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

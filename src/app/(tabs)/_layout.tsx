@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { MiniPlayer } from '../../components/MiniPlayer';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 
 type TabRouteName = 'index' | 'search' | 'library' | 'profile';
 
@@ -38,6 +39,9 @@ const TAB_META: Record<
 };
 
 export default function TabsLayout() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   return (
     <Tabs
       screenOptions={{
@@ -117,34 +121,36 @@ export default function TabsLayout() {
   );
 }
 
-const styles = StyleSheet.create({
-  bottomDock: {
-    backgroundColor: theme.colors.background,
-  },
-  tabBar: {
-    flexDirection: 'row',
-    backgroundColor: theme.colors.background,
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.borderSubtle,
-    paddingTop: 10,
-    paddingHorizontal: theme.spacing.sm,
-  },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-  },
-  tabItemPressed: {
-    opacity: 0.7,
-  },
-  tabLabel: {
-    fontSize: theme.typography.micro,
-    fontWeight: '500',
-    color: theme.colors.textMuted,
-  },
-  tabLabelActive: {
-    color: theme.colors.textPrimary,
-    fontWeight: '600',
-  },
-});
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
+    bottomDock: {
+      backgroundColor: theme.colors.background,
+    },
+    tabBar: {
+      flexDirection: 'row',
+      backgroundColor: theme.colors.background,
+      borderTopWidth: 1,
+      borderTopColor: theme.colors.borderSubtle,
+      paddingTop: 10,
+      paddingHorizontal: theme.spacing.sm,
+    },
+    tabItem: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+    },
+    tabItemPressed: {
+      opacity: 0.7,
+    },
+    tabLabel: {
+      fontSize: theme.typography.micro,
+      fontWeight: '500',
+      color: theme.colors.textMuted,
+    },
+    tabLabelActive: {
+      color: theme.colors.textPrimary,
+      fontWeight: '600',
+    },
+  });
+}

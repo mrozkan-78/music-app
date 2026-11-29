@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,11 +12,15 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../../constants/theme';
+import { Avatar } from '../../components/Avatar';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
+import { triggerHaptic } from '../../utils/haptics';
 
 function getInitials(name?: string | null, email?: string | null): string {
   const source = (name?.trim() || email?.trim() || 'M').toUpperCase();
@@ -28,6 +32,8 @@ function getInitials(name?: string | null, email?: string | null): string {
 }
 
 export default function ProfileScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     user,
     profile,
@@ -36,6 +42,8 @@ export default function ProfileScreen() {
     signOut,
     signOutCompletely,
     updateProfile,
+    updateAvatar,
+    removeAvatar,
   } = useAuth();
   const { songs, favoriteIds, clearListeningHistory } = usePlayer();
 
@@ -43,6 +51,9 @@ export default function ProfileScreen() {
   const [username, setUsername] = useState('');
   const [bio, setBio] = useState('');
   const [saving, setSaving] = useState(false);
+  const [avatarMenuVisible, setAvatarMenuVisible] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarProgress, setAvatarProgress] = useState<number | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [fullSignOutConfirmVisible, setFullSignOutConfirmVisible] =
     useState(false);
@@ -75,6 +86,90 @@ export default function ProfileScreen() {
     }
 
     setFeedback({ type: 'success', text: 'Profil bilgilerin kaydedildi.' });
+  };
+
+  const handlePickAvatar = async (source: 'library' | 'camera') => {
+    setAvatarMenuVisible(false);
+    setFeedback(null);
+
+    try {
+      if (source === 'camera') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          setFeedback({
+            type: 'error',
+            text: 'Fotoğraf çekmek için kamera izni gerekiyor.',
+          });
+          return;
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          setFeedback({
+            type: 'error',
+            text: 'Fotoğraf seçmek için galeri izni gerekiyor.',
+          });
+          return;
+        }
+      }
+
+      const pickerResult =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              allowsEditing: true,
+              aspect: [1, 1],
+              quality: 0.9,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              allowsEditing: true,
+              aspect: [1, 1],
+              quality: 0.9,
+            });
+
+      if (pickerResult.canceled || !pickerResult.assets?.length) return;
+
+      setAvatarBusy(true);
+      setAvatarProgress(10);
+      const { error } = await updateAvatar(
+        pickerResult.assets[0].uri,
+        (pct) => setAvatarProgress(pct)
+      );
+      setAvatarBusy(false);
+      setAvatarProgress(null);
+
+      if (error) {
+        setFeedback({ type: 'error', text: error });
+        return;
+      }
+
+      triggerHaptic('success');
+      setFeedback({ type: 'success', text: 'Profil fotoğrafın güncellendi.' });
+    } catch {
+      setAvatarBusy(false);
+      setAvatarProgress(null);
+      setFeedback({
+        type: 'error',
+        text: 'Fotoğraf seçilirken bir hata oluştu. Lütfen tekrar dene.',
+      });
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarMenuVisible(false);
+    setFeedback(null);
+    setAvatarBusy(true);
+    const { error } = await removeAvatar();
+    setAvatarBusy(false);
+
+    if (error) {
+      setFeedback({ type: 'error', text: error });
+      return;
+    }
+
+    triggerHaptic('light');
+    setFeedback({ type: 'success', text: 'Profil fotoğrafın kaldırıldı.' });
   };
 
   const handleSignOut = async () => {
@@ -136,7 +231,25 @@ export default function ProfileScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <Text style={styles.pageTitle}>Profil</Text>
+          <View style={styles.pageHeaderRow}>
+            <Text style={styles.pageTitle}>Profil</Text>
+            <Pressable
+              onPress={() => router.push('/settings')}
+              hitSlop={10}
+              style={({ pressed }) => [
+                styles.settingsIconBtn,
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Ayarlar"
+            >
+              <Ionicons
+                name="settings-outline"
+                size={21}
+                color={theme.colors.textPrimary}
+              />
+            </Pressable>
+          </View>
 
           {!user ? (
             <View style={styles.guestCard}>
@@ -178,11 +291,39 @@ export default function ProfileScreen() {
           ) : (
             <>
               <View style={styles.userCard}>
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>
-                    {getInitials(profile?.full_name, user.email)}
-                  </Text>
-                </View>
+                <Pressable
+                  onPress={() => {
+                    if (!avatarBusy) setAvatarMenuVisible(true);
+                  }}
+                  disabled={avatarBusy}
+                  style={({ pressed }) => [
+                    styles.avatarTrigger,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Profil fotoğrafını değiştir"
+                >
+                  <Avatar
+                    avatarPath={profile?.avatar_path}
+                    name={profile?.full_name}
+                    email={user.email}
+                    size={64}
+                    showEditBadge={!avatarBusy}
+                  />
+                  {avatarBusy ? (
+                    <View style={styles.avatarBusyOverlay}>
+                      <ActivityIndicator
+                        size="small"
+                        color={theme.colors.textPrimary}
+                      />
+                      {avatarProgress !== null ? (
+                        <Text style={styles.avatarProgressText}>
+                          %{avatarProgress}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </Pressable>
 
                 <View style={styles.userInfo}>
                   <Text numberOfLines={1} style={styles.userName}>
@@ -194,8 +335,46 @@ export default function ProfileScreen() {
                   {profile?.username ? (
                     <Text style={styles.userHandle}>@{profile.username}</Text>
                   ) : null}
+                  {profile?.bio?.trim() ? (
+                    <Text style={styles.userBio}>{profile.bio.trim()}</Text>
+                  ) : null}
                 </View>
               </View>
+
+              {feedback ? (
+                <View
+                  style={[
+                    styles.feedbackBox,
+                    feedback.type === 'error'
+                      ? styles.feedbackError
+                      : styles.feedbackSuccess,
+                  ]}
+                >
+                  <Ionicons
+                    name={
+                      feedback.type === 'error'
+                        ? 'alert-circle-outline'
+                        : 'checkmark-circle-outline'
+                    }
+                    size={17}
+                    color={
+                      feedback.type === 'error'
+                        ? theme.colors.danger
+                        : theme.colors.accent
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.feedbackText,
+                      feedback.type === 'error'
+                        ? styles.feedbackErrorText
+                        : styles.feedbackSuccessText,
+                    ]}
+                  >
+                    {feedback.text}
+                  </Text>
+                </View>
+              ) : null}
 
               <View style={styles.statsRow}>
                 <View style={styles.statBox}>
@@ -264,97 +443,6 @@ export default function ProfileScreen() {
                 </Pressable>
               ) : null}
 
-              <View style={styles.formCard}>
-                <Text style={styles.sectionTitle}>Profili Düzenle</Text>
-
-                {feedback ? (
-                  <View
-                    style={[
-                      styles.feedbackBox,
-                      feedback.type === 'error'
-                        ? styles.feedbackError
-                        : styles.feedbackSuccess,
-                    ]}
-                  >
-                    <Ionicons
-                      name={
-                        feedback.type === 'error'
-                          ? 'alert-circle-outline'
-                          : 'checkmark-circle-outline'
-                      }
-                      size={17}
-                      color={
-                        feedback.type === 'error'
-                          ? theme.colors.danger
-                          : theme.colors.accent
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.feedbackText,
-                        feedback.type === 'error'
-                          ? styles.feedbackErrorText
-                          : styles.feedbackSuccessText,
-                      ]}
-                    >
-                      {feedback.text}
-                    </Text>
-                  </View>
-                ) : null}
-
-                <View style={styles.field}>
-                  <Text style={styles.label}>Ad Soyad</Text>
-                  <TextInput
-                    value={fullName}
-                    onChangeText={setFullName}
-                    placeholder="Adın ve soyadın"
-                    placeholderTextColor={theme.colors.textMuted}
-                    style={styles.input}
-                  />
-                </View>
-
-                <View style={styles.field}>
-                  <Text style={styles.label}>Kullanıcı Adı</Text>
-                  <TextInput
-                    value={username}
-                    onChangeText={setUsername}
-                    placeholder="en az 3 karakter"
-                    placeholderTextColor={theme.colors.textMuted}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={styles.input}
-                  />
-                </View>
-
-                <View style={styles.field}>
-                  <Text style={styles.label}>Biyografi</Text>
-                  <TextInput
-                    value={bio}
-                    onChangeText={setBio}
-                    placeholder="Favori müzik türlerinden kısaca bahset..."
-                    placeholderTextColor={theme.colors.textMuted}
-                    multiline
-                    numberOfLines={3}
-                    style={[styles.input, styles.bioInput]}
-                  />
-                </View>
-
-                <Pressable
-                  onPress={handleSave}
-                  disabled={saving}
-                  style={({ pressed }) => [
-                    styles.primaryBtn,
-                    (pressed || saving) && styles.pressed,
-                  ]}
-                >
-                  {saving ? (
-                    <ActivityIndicator color={theme.colors.background} />
-                  ) : (
-                    <Text style={styles.primaryBtnText}>Değişiklikleri Kaydet</Text>
-                  )}
-                </Pressable>
-              </View>
-
               <Pressable
                 onPress={() => setClearConfirmVisible(true)}
                 style={({ pressed }) => [
@@ -415,6 +503,77 @@ export default function ProfileScreen() {
           )}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={avatarMenuVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAvatarMenuVisible(false)}
+      >
+        <View style={styles.avatarSheetOverlay}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setAvatarMenuVisible(false)}
+          />
+          <View style={styles.avatarSheet}>
+            <Text style={styles.avatarSheetTitle}>Profil Fotoğrafı</Text>
+
+            <Pressable
+              onPress={() => void handlePickAvatar('library')}
+              style={({ pressed }) => [
+                styles.avatarSheetItem,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="images-outline"
+                size={20}
+                color={theme.colors.textPrimary}
+              />
+              <Text style={styles.avatarSheetItemText}>Galeriden seç</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => void handlePickAvatar('camera')}
+              style={({ pressed }) => [
+                styles.avatarSheetItem,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="camera-outline"
+                size={20}
+                color={theme.colors.textPrimary}
+              />
+              <Text style={styles.avatarSheetItemText}>Kamerayla çek</Text>
+            </Pressable>
+
+            {profile?.avatar_path ? (
+              <Pressable
+                onPress={() => void handleRemoveAvatar()}
+                style={({ pressed }) => [
+                  styles.avatarSheetItem,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="trash-outline"
+                  size={20}
+                  color={theme.colors.danger}
+                />
+                <Text
+                  style={[
+                    styles.avatarSheetItemText,
+                    { color: theme.colors.danger },
+                  ]}
+                >
+                  Fotoğrafı kaldır
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={fullSignOutConfirmVisible}
@@ -507,7 +666,8 @@ export default function ProfileScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -881,4 +1041,81 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.72,
   },
+  avatarTrigger: {
+    position: 'relative',
+  },
+  avatarBusyOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: 32,
+    backgroundColor: 'rgba(0, 0, 0, 0.62)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  avatarProgressText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  avatarSheetOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  avatarSheet: {
+    backgroundColor: theme.colors.surfaceElevated,
+    borderTopLeftRadius: theme.radius.lg,
+    borderTopRightRadius: theme.radius.lg,
+    borderTopWidth: 1,
+    borderColor: theme.colors.border,
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.md,
+    paddingBottom: 32,
+    gap: 6,
+  },
+  avatarSheetTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+    marginBottom: 6,
+  },
+  avatarSheetItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 6,
+    borderRadius: theme.radius.md,
+  },
+  avatarSheetItemText: {
+    fontSize: 15,
+    fontWeight: '500',
+    color: theme.colors.textPrimary,
+  },
+  pageHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: theme.spacing.md,
+  },
+  settingsIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  userBio: {
+    marginTop: 5,
+    fontSize: 13,
+    lineHeight: 18,
+    color: theme.colors.textSecondary,
+  },
 });
+}

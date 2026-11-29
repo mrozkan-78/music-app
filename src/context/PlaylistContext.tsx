@@ -15,6 +15,7 @@ import {
   Song,
 } from '../types/music';
 import { DbSongRow, getCoverFallback, mapDbSongRow } from '../utils/format';
+import { preloadSignedMediaUrls } from '../utils/signedMedia';
 import { useAuth } from './AuthContext';
 import { useDownloads } from './DownloadContext';
 
@@ -62,6 +63,10 @@ interface PlaylistContextValue {
   refreshPlaylists: () => Promise<void>;
   createPlaylist: (
     name: string
+  ) => Promise<{ playlist: Playlist | null; error: string | null }>;
+  createPlaylistWithSongs: (
+    name: string,
+    songIds: string[]
   ) => Promise<{ playlist: Playlist | null; error: string | null }>;
   updatePlaylist: (
     playlistId: string,
@@ -239,6 +244,9 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       mapPlaylistRow(row, idx, user.id)
     );
     setPlaylists(mapped);
+    void preloadSignedMediaUrls(
+      mapped.flatMap((pl) => pl.previewCovers.map((c) => c.coverUrl))
+    );
     void AsyncStorage.setItem(
       getPlaylistsCacheKey(user.id),
       JSON.stringify(mapped)
@@ -284,6 +292,41 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       return { playlist: created, error: null };
     },
     [user, playlists.length]
+  );
+
+  const createPlaylistWithSongs = useCallback(
+    async (
+      name: string,
+      songIds: string[]
+    ): Promise<{ playlist: Playlist | null; error: string | null }> => {
+      const { playlist, error } = await createPlaylist(name);
+      if (error || !playlist) {
+        return { playlist: null, error: error ?? 'Playlist oluşturulamadı.' };
+      }
+
+      const uniqueIds = Array.from(new Set(songIds.filter(Boolean)));
+      if (uniqueIds.length > 0) {
+        const rows = uniqueIds.map((songId, idx) => ({
+          playlist_id: playlist.id,
+          song_id: songId,
+          position: idx + 1,
+        }));
+        const { error: insertError } = await supabase
+          .from('playlist_songs')
+          .insert(rows);
+
+        if (insertError) {
+          return {
+            playlist,
+            error: 'Playlist oluşturuldu ancak şarkılar eklenemedi.',
+          };
+        }
+      }
+
+      void fetchPlaylists();
+      return { playlist, error: null };
+    },
+    [createPlaylist, fetchPlaylists]
   );
 
   const updatePlaylist = useCallback(
@@ -432,7 +475,7 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       const { data, error } = await supabase
         .from('playlist_songs')
         .select(
-          'song_id, position, added_at, songs (id, title, artist, audio_url, cover_url, lyrics, created_at)'
+          'song_id, position, added_at, songs (id, title, artist, album, track_number, audio_url, cover_url, dominant_color, lyrics, created_at)'
         )
         .eq('playlist_id', playlistId)
         .order('position', { ascending: true })
@@ -476,6 +519,8 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
           () => {}
         );
       }
+
+      void preloadSignedMediaUrls(mapped.map((s) => s.coverUrl));
 
       return { songs: mapped, error: null };
     },
@@ -627,9 +672,12 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       collaborators: PlaylistCollaborator[];
       error: string | null;
     }> => {
-      const { data, error } = await supabase.rpc('get_playlist_collaborators', {
-        p_playlist_id: playlistId,
-      });
+      const { data, error } = await supabase.rpc(
+        'get_playlist_collaborators_v2',
+        {
+          p_playlist_id: playlistId,
+        }
+      );
 
       if (error) {
         return {
@@ -641,13 +689,20 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       const rows = (data ?? []) as {
         user_id: string;
         display_name: string;
+        avatar_path: string | null;
         joined_at: string;
       }[];
+
+      void preloadSignedMediaUrls(
+        rows.map((r) => r.avatar_path),
+        'avatars'
+      );
 
       return {
         collaborators: rows.map((r) => ({
           userId: r.user_id,
           displayName: r.display_name,
+          avatarPath: r.avatar_path ?? null,
           joinedAt: r.joined_at,
         })),
         error: null,
@@ -694,6 +749,7 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       playlistsError,
       refreshPlaylists: fetchPlaylists,
       createPlaylist,
+      createPlaylistWithSongs,
       updatePlaylist,
       togglePlaylistPin,
       markPlaylistPlayed,
@@ -716,6 +772,7 @@ export function PlaylistProvider({ children }: { children: React.ReactNode }) {
       playlistsError,
       fetchPlaylists,
       createPlaylist,
+      createPlaylistWithSongs,
       updatePlaylist,
       togglePlaylistPin,
       markPlaylistPlayed,

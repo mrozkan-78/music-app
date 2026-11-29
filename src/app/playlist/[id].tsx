@@ -12,13 +12,16 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Avatar } from '../../components/Avatar';
 import { EditPlaylistModal } from '../../components/EditPlaylistModal';
+import { DynamicBackdrop } from '../../components/DynamicBackdrop';
 import { MiniPlayer } from '../../components/MiniPlayer';
 import { PlaylistCover } from '../../components/PlaylistCover';
 import { SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { useDownloads } from '../../context/DownloadContext';
 import { usePlayer } from '../../context/PlayerContext';
@@ -31,6 +34,7 @@ import {
   Song,
 } from '../../types/music';
 import { sharePlaylist, sharePlaylistInvite } from '../../utils/share';
+import { triggerHaptic } from '../../utils/haptics';
 
 function getCollabInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -39,6 +43,8 @@ function getCollabInitials(name: string): string {
 }
 
 export default function PlaylistDetailScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { id } = useLocalSearchParams<{ id: string }>();
   const playlistId = Array.isArray(id) ? id[0] : id;
 
@@ -50,7 +56,12 @@ export default function PlaylistDetailScreen() {
     downloadPlaylist,
     cancelPlaylistDownloads,
   } = useDownloads();
-  const { playQueue } = usePlayer();
+  const {
+    playQueue,
+    playShuffledQueue,
+    playSmartShuffledQueue,
+    addManyToQueue,
+  } = usePlayer();
   const {
     playlists,
     fetchPlaylistSongs,
@@ -76,6 +87,7 @@ export default function PlaylistDetailScreen() {
   const [editVisible, setEditVisible] = useState(false);
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
   const [collabModalVisible, setCollabModalVisible] = useState(false);
+  const [shuffleMenuVisible, setShuffleMenuVisible] = useState(false);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -208,7 +220,7 @@ export default function PlaylistDetailScreen() {
 
   const handlePlayFromPlaylist = (startIndex = 0) => {
     if (songs.length === 0) return;
-    playQueue(songs, startIndex, playlistId);
+    playQueue(songs, startIndex, playlistId, playlist?.name ?? 'Playlist');
     if (playlistId) {
       void markPlaylistPlayed(playlistId);
     }
@@ -331,8 +343,19 @@ export default function PlaylistDetailScreen() {
     router.back();
   };
 
+  const heroDominantColor =
+    songs.find((s) => Boolean(s.dominantColor))?.dominantColor ?? null;
+  const heroFallbackCover =
+    songs.find((s) => Boolean(s.coverUrl))?.coverUrl ?? null;
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <DynamicBackdrop
+        color={heroDominantColor}
+        fallbackCoverUrl={heroFallbackCover}
+        variant="header"
+        headerHeight={340}
+      />
       <View style={styles.topBar}>
         <Pressable
           onPress={() => router.back()}
@@ -501,17 +524,13 @@ export default function PlaylistDetailScreen() {
                   {collaborators.length > 0 ? (
                     <View style={styles.avatarStack}>
                       {collaborators.slice(0, 4).map((c, idx) => (
-                        <View
+                        <Avatar
                           key={c.userId}
-                          style={[
-                            styles.collabAvatar,
-                            idx > 0 && styles.collabAvatarOverlap,
-                          ]}
-                        >
-                          <Text style={styles.collabAvatarText}>
-                            {getCollabInitials(c.displayName)}
-                          </Text>
-                        </View>
+                          avatarPath={c.avatarPath}
+                          name={c.displayName}
+                          size={24}
+                          style={idx > 0 ? styles.collabAvatarOverlap : undefined}
+                        />
                       ))}
                     </View>
                   ) : (
@@ -546,6 +565,35 @@ export default function PlaylistDetailScreen() {
                     style={{ marginLeft: 2 }}
                   />
                   <Text style={styles.playBtnText}>Çal</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    if (songs.length === 0) return;
+                    if (playlistId) void markPlaylistPlayed(playlistId);
+                    playShuffledQueue(songs, playlist?.name ?? 'Playlist');
+                  }}
+                  onLongPress={() => {
+                    if (songs.length === 0) return;
+                    triggerHaptic('light');
+                    setShuffleMenuVisible(true);
+                  }}
+                  delayLongPress={320}
+                  disabled={songs.length === 0}
+                  style={({ pressed }) => [
+                    styles.downloadPlaylistBtn,
+                    songs.length === 0 && styles.playBtnDisabled,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Karıştır (Akıllı karıştır için basılı tut)"
+                >
+                  <Ionicons
+                    name="shuffle"
+                    size={16}
+                    color={theme.colors.textPrimary}
+                  />
+                  <Text style={styles.downloadPlaylistBtnText}>Karıştır</Text>
                 </Pressable>
 
                 <Pressable
@@ -607,6 +655,29 @@ export default function PlaylistDetailScreen() {
                         : 'Playlisti indir'}
                   </Text>
                 </Pressable>
+
+                <Pressable
+                  onPress={() =>
+                    addManyToQueue(songs, playlist?.name ?? 'Playlist')
+                  }
+                  disabled={songs.length === 0}
+                  style={({ pressed }) => [
+                    styles.downloadPlaylistBtn,
+                    songs.length === 0 && styles.playBtnDisabled,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Tümünü sıraya ekle"
+                >
+                  <Ionicons
+                    name="list-outline"
+                    size={16}
+                    color={theme.colors.textPrimary}
+                  />
+                  <Text style={styles.downloadPlaylistBtnText}>
+                    Tümünü sıraya ekle
+                  </Text>
+                </Pressable>
               </View>
             </View>
 
@@ -660,6 +731,84 @@ export default function PlaylistDetailScreen() {
       </ScrollView>
 
       <MiniPlayer />
+
+      <Modal
+        visible={shuffleMenuVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShuffleMenuVisible(false)}
+      >
+        <View style={styles.shuffleModalOverlay}>
+          <Pressable
+            style={styles.shuffleModalBackdrop}
+            onPress={() => setShuffleMenuVisible(false)}
+          />
+          <View style={styles.shuffleModalSheet}>
+            <Text style={styles.shuffleModalTitle}>Karıştırma Modu</Text>
+
+            <Pressable
+              onPress={() => {
+                setShuffleMenuVisible(false);
+                if (playlistId) void markPlaylistPlayed(playlistId);
+                playShuffledQueue(songs, playlist?.name ?? 'Playlist');
+              }}
+              style={({ pressed }) => [
+                styles.shuffleModalItem,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="shuffle"
+                size={20}
+                color={theme.colors.textPrimary}
+              />
+              <View style={styles.shuffleModalItemTextWrap}>
+                <Text style={styles.shuffleModalItemTitle}>Normal karıştır</Text>
+                <Text style={styles.shuffleModalItemSub}>
+                  Yalnızca bu playlistteki şarkıları karıştırır
+                </Text>
+              </View>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                setShuffleMenuVisible(false);
+                if (playlistId) void markPlaylistPlayed(playlistId);
+                triggerHaptic('medium');
+                playSmartShuffledQueue(
+                  songs,
+                  playlist?.name ?? 'Playlist',
+                  playlistId
+                );
+              }}
+              style={({ pressed }) => [
+                styles.shuffleModalItem,
+                styles.shuffleModalItemSmart,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="sparkles"
+                size={20}
+                color={theme.colors.accent}
+              />
+              <View style={styles.shuffleModalItemTextWrap}>
+                <Text
+                  style={[
+                    styles.shuffleModalItemTitle,
+                    { color: theme.colors.accent },
+                  ]}
+                >
+                  Akıllı karıştır
+                </Text>
+                <Text style={styles.shuffleModalItemSub}>
+                  Her 4 şarkıda bir kişisel öneri ekler; playlistini değiştirmez
+                </Text>
+              </View>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       {playlistId ? (
         <EditPlaylistModal
@@ -789,11 +938,11 @@ export default function PlaylistDetailScreen() {
                   const isSelf = user?.id === c.userId;
                   return (
                     <View key={c.userId} style={styles.collabListRow}>
-                      <View style={styles.collabAvatar}>
-                        <Text style={styles.collabAvatarText}>
-                          {getCollabInitials(c.displayName)}
-                        </Text>
-                      </View>
+                      <Avatar
+                        avatarPath={c.avatarPath}
+                        name={c.displayName}
+                        size={30}
+                      />
                       <Text numberOfLines={1} style={styles.collabName}>
                         {c.displayName}
                         {isSelf ? ' (Sen)' : ''}
@@ -879,7 +1028,8 @@ export default function PlaylistDetailScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -1250,4 +1400,61 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.72,
   },
+  shuffleModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  shuffleModalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+  },
+  shuffleModalSheet: {
+    backgroundColor: theme.colors.surfaceElevated,
+    borderTopLeftRadius: theme.radius.lg,
+    borderTopRightRadius: theme.radius.lg,
+    borderTopWidth: 1,
+    borderColor: theme.colors.border,
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.md,
+    paddingBottom: 32,
+    gap: 10,
+  },
+  shuffleModalTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+    marginBottom: 4,
+  },
+  shuffleModalItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.borderSubtle,
+  },
+  shuffleModalItemSmart: {
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSoft,
+  },
+  shuffleModalItemTextWrap: {
+    flex: 1,
+  },
+  shuffleModalItemTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  shuffleModalItemSub: {
+    marginTop: 2,
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+  },
 });
+}

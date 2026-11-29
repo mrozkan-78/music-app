@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Modal,
   Pressable,
@@ -7,18 +7,23 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
 import { usePlayer } from '../context/PlayerContext';
+import { useAppTheme, useSettings } from '../context/SettingsContext';
 import { formatDuration } from '../utils/format';
+import { SLEEP_TIMER_PRESETS } from '../utils/settings';
 
 interface SleepTimerModalProps {
   visible: boolean;
   onClose: () => void;
 }
 
-const MINUTE_OPTIONS = [5, 15, 30, 45, 60] as const;
+const MINUTE_OPTIONS = SLEEP_TIMER_PRESETS;
 
 export function SleepTimerModal({ visible, onClose }: SleepTimerModalProps) {
+  const { theme } = useAppTheme();
+  const { settings } = useSettings();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     sleepTimerMode,
     sleepTimerRemainingSec,
@@ -99,23 +104,41 @@ export function SleepTimerModal({ visible, onClose }: SleepTimerModalProps) {
           )}
 
           <View style={styles.optionsList}>
-            {MINUTE_OPTIONS.map((minutes) => (
-              <Pressable
-                key={minutes}
-                onPress={() => handleSelectMinutes(minutes)}
-                style={({ pressed }) => [
-                  styles.optionRow,
-                  pressed && styles.optionRowPressed,
-                ]}
-              >
-                <Text style={styles.optionText}>{minutes} dakika</Text>
-                <Ionicons
-                  name="chevron-forward"
-                  size={17}
-                  color={theme.colors.textMuted}
-                />
-              </Pressable>
-            ))}
+            {MINUTE_OPTIONS.map((minutes) => {
+              const isDefault = minutes === settings.defaultSleepTimerMinutes;
+              return (
+                <Pressable
+                  key={minutes}
+                  onPress={() => handleSelectMinutes(minutes)}
+                  style={({ pressed }) => [
+                    styles.optionRow,
+                    isDefault && styles.optionRowActive,
+                    pressed && styles.optionRowPressed,
+                  ]}
+                >
+                  <View style={styles.optionLeft}>
+                    <Text
+                      style={[
+                        styles.optionText,
+                        isDefault && styles.optionTextActive,
+                      ]}
+                    >
+                      {minutes} dakika
+                    </Text>
+                    {isDefault ? (
+                      <Text style={styles.defaultBadge}>Varsayılan</Text>
+                    ) : null}
+                  </View>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={17}
+                    color={
+                      isDefault ? theme.colors.accent : theme.colors.textMuted
+                    }
+                  />
+                </Pressable>
+              );
+            })}
 
             <Pressable
               onPress={handleSelectEndOfTrack}
@@ -165,7 +188,8 @@ export function SleepTimerModal({ visible, onClose }: SleepTimerModalProps) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   overlay: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -287,4 +311,14 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.72,
   },
+  defaultBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: theme.colors.accent,
+    backgroundColor: theme.colors.accentSoft,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: theme.radius.full,
+  },
 });
+}

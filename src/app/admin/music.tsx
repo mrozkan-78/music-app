@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useMemo, useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -19,11 +19,17 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CoverArt } from '../../components/CoverArt';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { supabase } from '../../lib/supabase';
 import { Song } from '../../types/music';
+import { extractDominantColorFromImageUri } from '../../utils/extractCoverColor';
+import {
+  resolveSignedMediaUrl,
+  useSignedMediaUrl,
+} from '../../utils/signedMedia';
 import {
   buildUniqueStoragePath,
   extractSongsBucketPath,
@@ -57,6 +63,8 @@ async function readUriAsArrayBuffer(uri: string): Promise<ArrayBuffer> {
 }
 
 export default function AdminMusicScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { user, isAdmin, isLoading: authLoading } = useAuth();
   const { songs, songsLoading, refreshSongs } = usePlayer();
 
@@ -83,6 +91,8 @@ export default function AdminMusicScreen() {
   const [deleteTarget, setDeleteTarget] = useState<Song | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [backfillingColors, setBackfillingColors] = useState(false);
+  const [backfillLabel, setBackfillLabel] = useState<string | null>(null);
 
   const resetForm = useCallback(() => {
     setEditingSong(null);
@@ -237,6 +247,11 @@ export default function AdminMusicScreen() {
           ? null
           : editingSong.coverUrl
         : null;
+      let dominantColor: string | null = editingSong
+        ? removeExistingCover
+          ? null
+          : (editingSong.dominantColor ?? null)
+        : null;
 
       if (pickedAudio) {
         setProgress({ percent: 15, label: 'Ses dosyası hazırlanıyor...' });
@@ -262,10 +277,7 @@ export default function AdminMusicScreen() {
         }
 
         uploadedPaths.push(audioPath);
-        const { data: pubAudio } = supabase.storage
-          .from('songs')
-          .getPublicUrl(audioPath);
-        audioUrl = pubAudio.publicUrl;
+        audioUrl = audioPath;
       }
 
       if (pickedCover) {
@@ -296,10 +308,10 @@ export default function AdminMusicScreen() {
         }
 
         uploadedPaths.push(coverPath);
-        const { data: pubCover } = supabase.storage
-          .from('songs')
-          .getPublicUrl(coverPath);
-        coverUrl = pubCover.publicUrl;
+        coverUrl = coverPath;
+
+        setProgress({ percent: 78, label: 'Kapak rengi hesaplanıyor...' });
+        dominantColor = await extractDominantColorFromImageUri(pickedCover.uri);
       }
 
       setProgress({
@@ -329,6 +341,7 @@ export default function AdminMusicScreen() {
             lyrics: cleanLyrics,
             audio_url: audioUrl,
             cover_url: coverUrl,
+            dominant_color: dominantColor,
           })
           .eq('id', editingSong.id);
 
@@ -356,6 +369,7 @@ export default function AdminMusicScreen() {
           lyrics: cleanLyrics,
           audio_url: audioUrl,
           cover_url: coverUrl,
+          dominant_color: dominantColor,
         });
 
         if (insertError) {
@@ -429,6 +443,62 @@ export default function AdminMusicScreen() {
     }
   };
 
+  const handleBackfillColors = useCallback(async () => {
+    if (backfillingColors) return;
+    const targets = songs.filter((s) => Boolean(s.coverUrl) && !s.dominantColor);
+    if (targets.length === 0) {
+      setFeedback({
+        type: 'success',
+        text: 'Kapaklı tüm şarkıların baskın rengi zaten hesaplanmış.',
+      });
+      return;
+    }
+
+    setBackfillingColors(true);
+    setFeedback(null);
+    let updated = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const song = targets[i];
+        setBackfillLabel(`${i + 1}/${targets.length}`);
+        if (!song.coverUrl) continue;
+
+        const signedUrl = await resolveSignedMediaUrl(song.coverUrl);
+        if (!signedUrl) continue;
+
+        const hex = await extractDominantColorFromImageUri(signedUrl, song.id);
+        if (!hex) continue;
+
+        const { error: updError } = await supabase
+          .from('songs')
+          .update({ dominant_color: hex })
+          .eq('id', song.id);
+
+        if (!updError) {
+          updated += 1;
+        }
+      }
+
+      await refreshSongs();
+      setFeedback({
+        type: updated > 0 ? 'success' : 'error',
+        text:
+          updated > 0
+            ? `${updated} şarkının kapak rengi hesaplandı ve kaydedildi.`
+            : 'Kapak renkleri hesaplanamadı. Lütfen bağlantını kontrol edip tekrar dene.',
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Renk hesaplama sırasında bir hata oluştu.',
+      });
+    } finally {
+      setBackfillingColors(false);
+      setBackfillLabel(null);
+    }
+  }, [backfillingColors, songs, refreshSongs]);
+
   if (authLoading) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -476,11 +546,12 @@ export default function AdminMusicScreen() {
     );
   }
 
+  const resolvedExistingCoverUri = useSignedMediaUrl(
+    editingSong && !removeExistingCover ? editingSong.coverUrl : null
+  );
   const activeCoverPreviewUri = pickedCover
     ? pickedCover.uri
-    : editingSong && !removeExistingCover
-      ? editingSong.coverUrl
-      : null;
+    : resolvedExistingCoverUri;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -766,6 +837,30 @@ export default function AdminMusicScreen() {
             <Text style={styles.listTitle}>
               Mevcut Şarkılar ({songs.length})
             </Text>
+            <Pressable
+              onPress={() => void handleBackfillColors()}
+              disabled={backfillingColors || submitting}
+              style={({ pressed }) => [
+                styles.backfillBtn,
+                (backfillingColors || submitting) && styles.disabledBtn,
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Mevcut kapaklı şarkıların renklerini hesapla"
+            >
+              {backfillingColors ? (
+                <ActivityIndicator size="small" color={theme.colors.accent} />
+              ) : (
+                <Ionicons
+                  name="color-palette-outline"
+                  size={15}
+                  color={theme.colors.accent}
+                />
+              )}
+              <Text style={styles.backfillBtnText}>
+                {backfillLabel ? `Hesaplanıyor (${backfillLabel})` : 'Renkleri hesapla'}
+              </Text>
+            </Pressable>
           </View>
 
           {songsLoading && songs.length === 0 ? (
@@ -902,7 +997,8 @@ export default function AdminMusicScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -1156,6 +1252,26 @@ const styles = StyleSheet.create({
   },
   listHeader: {
     marginTop: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  backfillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: theme.radius.full,
+    backgroundColor: theme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  backfillBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.accent,
   },
   listTitle: {
     fontSize: 16,
@@ -1284,3 +1400,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

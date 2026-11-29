@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -13,7 +13,9 @@ import {
 import { Link, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../../constants/theme';
+import { Avatar } from '../../components/Avatar';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { maskEmail, SavedAccount } from '../../utils/savedAccounts';
 import { validateEmail, validatePassword } from '../../utils/validation';
@@ -26,6 +28,8 @@ function getAccountInitials(account: SavedAccount): string {
 }
 
 export default function LoginScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     signIn,
     savedAccounts,
@@ -236,11 +240,12 @@ export default function LoginScreen() {
                           pressed && styles.btnDisabled,
                         ]}
                       >
-                        <View style={styles.savedAvatar}>
-                          <Text style={styles.savedAvatarText}>
-                            {getAccountInitials(account)}
-                          </Text>
-                        </View>
+                        <Avatar
+                          localUri={account.localAvatarUri}
+                          name={account.fullName}
+                          email={account.email}
+                          size={40}
+                        />
                         <View style={styles.savedMeta}>
                           <Text numberOfLines={1} style={styles.savedName}>
                             {account.fullName || 'Kayıtlı Hesap'}
@@ -302,7 +307,8 @@ export default function LoginScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -522,3 +528,4 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
   },
 });
+}

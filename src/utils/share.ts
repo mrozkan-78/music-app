@@ -1,12 +1,24 @@
 import { Share } from 'react-native';
 import { Song } from '../types/music';
+import {
+  buildPlaylistInviteSharePayload,
+  buildPlaylistSharePayload,
+  buildSongSharePayload,
+} from './sharePure';
+
+export {
+  buildPlaylistInviteSharePayload,
+  buildPlaylistSharePayload,
+  buildSongSharePayload,
+  SharePayload,
+} from './sharePure';
 
 export async function shareSong(song: Pick<Song, 'id' | 'title' | 'artist'>) {
-  const url = `music://song/${song.id}`;
+  const payload = buildSongSharePayload(song);
   try {
     await Share.share({
-      title: song.title,
-      message: `${song.title} – ${song.artist}\n${url}`,
+      title: payload.title,
+      message: payload.message,
     });
   } catch {
     // User dismissed or share unavailable
@@ -14,11 +26,11 @@ export async function shareSong(song: Pick<Song, 'id' | 'title' | 'artist'>) {
 }
 
 export async function sharePlaylist(playlist: { id: string; name: string }) {
-  const url = `music://playlist/${playlist.id}`;
+  const payload = buildPlaylistSharePayload(playlist);
   try {
     await Share.share({
-      title: playlist.name,
-      message: `${playlist.name} playlistini dinle:\n${url}`,
+      title: payload.title,
+      message: payload.message,
     });
   } catch {
     // User dismissed or share unavailable
@@ -29,11 +41,11 @@ export async function sharePlaylistInvite(
   playlistName: string,
   inviteCode: string
 ) {
-  const url = `music://join/${inviteCode}`;
+  const payload = buildPlaylistInviteSharePayload(playlistName, inviteCode);
   try {
     await Share.share({
-      title: `${playlistName} — Ortak Daveti`,
-      message: `"${playlistName}" ortak playlistine katıl:\n${url}`,
+      title: payload.title,
+      message: payload.message,
     });
   } catch {
     // User dismissed or share unavailable

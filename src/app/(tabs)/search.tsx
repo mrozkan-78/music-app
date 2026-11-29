@@ -18,10 +18,12 @@ import { SectionHeader } from '../../components/SectionHeader';
 import { SongListSkeleton } from '../../components/Skeleton';
 import { SongRow } from '../../components/SongRow';
 import { StateView } from '../../components/StateView';
-import { theme } from '../../constants/theme';
+import { AppTheme } from '../../constants/theme';
+import { useAppTheme } from '../../context/SettingsContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { usePlaylists } from '../../context/PlaylistContext';
+import { useSongActions } from '../../context/SongActionsContext';
 import { supabase } from '../../lib/supabase';
 import { Playlist, Song } from '../../types/music';
 import { DbSongRow, mapDbSongRow } from '../../utils/format';
@@ -49,6 +51,8 @@ const FILTER_CHIPS: { key: SearchFilter; label: string }[] = [
 ];
 
 export default function SearchScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { user } = useAuth();
   const {
     songs: catalogSongs,
@@ -59,6 +63,7 @@ export default function SearchScreen() {
     playQueue,
   } = usePlayer();
   const { playlists } = usePlaylists();
+  const { openSongActions } = useSongActions();
 
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -267,6 +272,8 @@ export default function SearchScreen() {
       return (
         <Pressable
           onPress={() => handlePlaySearchedSong(item.song)}
+          onLongPress={() => openSongActions(item.song)}
+          delayLongPress={300}
           style={({ pressed }) => [
             styles.bestCard,
             pressed && styles.bestCardPressed,
@@ -811,7 +818,8 @@ export default function SearchScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -1005,3 +1013,4 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
   },
 });
+}

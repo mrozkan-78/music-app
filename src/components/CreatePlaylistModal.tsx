@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,7 +11,8 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { usePlaylists } from '../context/PlaylistContext';
 
 interface CreatePlaylistModalProps {
@@ -23,6 +24,8 @@ export function CreatePlaylistModal({
   visible,
   onClose,
 }: CreatePlaylistModalProps) {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { createPlaylist } = usePlaylists();
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -134,7 +137,8 @@ export function CreatePlaylistModal({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   overlay: {
     flex: 1,
     justifyContent: 'center',
@@ -230,3 +234,4 @@ const styles = StyleSheet.create({
     opacity: 0.72,
   },
 });
+}

@@ -1,11 +1,14 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { useDownloads } from '../context/DownloadContext';
 
 export function OfflineBanner() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const { isOffline } = useDownloads();
   const insets = useSafeAreaInsets();
 
@@ -27,7 +30,8 @@ export function OfflineBanner() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   banner: {
     width: '100%',
     flexDirection: 'row',
@@ -46,3 +50,4 @@ const styles = StyleSheet.create({
     color: '#FDE68A',
   },
 });
+}

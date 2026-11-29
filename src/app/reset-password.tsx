@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,13 +14,16 @@ import * as Linking from 'expo-linking';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { theme } from '../constants/theme';
+import { AppTheme } from '../constants/theme';
+import { useAppTheme } from '../context/SettingsContext';
 import { useAuth } from '../context/AuthContext';
 import { isResetPasswordUrl } from '../utils/recoveryUrl';
 
 const MIN_RESET_PASSWORD_LENGTH = 8;
 
 export default function ResetPasswordScreen() {
+  const { theme } = useAppTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const {
     user,
     isRecoveryMode,
@@ -212,7 +215,8 @@ export default function ResetPasswordScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: AppTheme) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -345,3 +349,4 @@ const styles = StyleSheet.create({
     color: theme.colors.background,
   },
 });
+}
