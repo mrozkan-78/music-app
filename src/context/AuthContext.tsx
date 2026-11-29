@@ -284,6 +284,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 '[AuthContext] SecureStore recovery failed:',
                 refreshError.message
               );
+              await deleteAccountRefreshToken(activeUid);
               await setActiveSessionUserId(null);
             }
           }
@@ -527,21 +528,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      const { data, error } = await supabase.auth.refreshSession({
-        refresh_token: refreshToken,
-      });
+      try {
+        const { data, error } = await supabase.auth.refreshSession({
+          refresh_token: refreshToken,
+        });
 
-      if (error || !data.session?.user) {
+        if (error || !data.session?.user) {
+          await deleteAccountRefreshToken(account.userId);
+          return {
+            error:
+              'Kayıtlı oturumun süresi dolmuş veya geçersiz. Lütfen şifrenle giriş yap.',
+            requiresPassword: true,
+          };
+        }
+
+        await syncSavedAccountForSession(data.session);
+        return { error: null };
+      } catch {
         await deleteAccountRefreshToken(account.userId);
         return {
           error:
-            'Kayıtlı oturumun süresi dolmuş veya geçersiz. Lütfen şifrenle giriş yap.',
+            'Kayıtlı oturum doğrulanamadı. Lütfen şifrenle giriş yap.',
           requiresPassword: true,
         };
       }
-
-      await syncSavedAccountForSession(data.session);
-      return { error: null };
     },
     [syncSavedAccountForSession]
   );

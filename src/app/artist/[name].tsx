@@ -25,6 +25,7 @@ import { usePlayer } from '../../context/PlayerContext';
 import { supabase } from '../../lib/supabase';
 import { ArtistProfile, Song } from '../../types/music';
 import { DbSongRow, mapDbSongRow } from '../../utils/format';
+import { useSignedMediaUrl } from '../../utils/signedMedia';
 
 interface AlbumSummary {
   name: string;
@@ -71,7 +72,7 @@ export default function ArtistScreen() {
     const [profileRes, songsRes] = await Promise.all([
       supabase
         .from('artists')
-        .select('id, name, image_url, bio')
+        .select('id, name, image_url, bio, dominant_color')
         .ilike('name', artistName)
         .maybeSingle(),
       supabase
@@ -100,12 +101,14 @@ export default function ArtistScreen() {
         name: profileRes.data.name,
         imageUrl: profileRes.data.image_url,
         bio: profileRes.data.bio,
+        dominantColor: profileRes.data.dominant_color ?? null,
       });
     } else {
       setArtistProfile({
         name: mappedSongs[0]?.artist ?? artistName,
         imageUrl: null,
         bio: null,
+        dominantColor: null,
       });
     }
 
@@ -172,8 +175,13 @@ export default function ArtistScreen() {
   }, [songs]);
 
   const displayName = artistProfile?.name ?? artistName;
+  const resolvedArtistImageUri = useSignedMediaUrl(
+    artistProfile?.imageUrl ?? null
+  );
   const heroDominantColor =
-    popularSongs.find((s) => Boolean(s.dominantColor))?.dominantColor ?? null;
+    artistProfile?.dominantColor ??
+    popularSongs.find((s) => Boolean(s.dominantColor))?.dominantColor ??
+    null;
   const heroFallbackCover =
     artistProfile?.imageUrl ??
     popularSongs.find((s) => Boolean(s.coverUrl))?.coverUrl ??
@@ -220,9 +228,9 @@ export default function ArtistScreen() {
         }
       >
         <View style={styles.hero}>
-          {artistProfile?.imageUrl ? (
+          {resolvedArtistImageUri ? (
             <Image
-              source={{ uri: artistProfile.imageUrl }}
+              source={{ uri: resolvedArtistImageUri }}
               style={styles.artistImage}
               resizeMode="cover"
             />
@@ -231,6 +239,13 @@ export default function ArtistScreen() {
               <Text style={styles.avatarInitials}>
                 {getInitials(displayName)}
               </Text>
+              <View style={styles.avatarBadge}>
+                <Ionicons
+                  name="musical-notes"
+                  size={13}
+                  color={theme.colors.background}
+                />
+              </View>
             </View>
           )}
 
@@ -452,6 +467,19 @@ function createStyles(theme: AppTheme) {
     fontSize: 38,
     fontWeight: '700',
     color: theme.colors.accent,
+  },
+  avatarBadge: {
+    position: 'absolute',
+    right: 4,
+    bottom: 4,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: theme.colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: theme.colors.background,
   },
   artistName: {
     marginTop: 14,

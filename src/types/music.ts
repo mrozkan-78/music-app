@@ -27,6 +27,7 @@ export interface ArtistProfile {
   name: string;
   imageUrl: string | null;
   bio: string | null;
+  dominantColor?: string | null;
 }
 
 export interface PlaylistCoverItem {

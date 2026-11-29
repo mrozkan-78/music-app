@@ -140,3 +140,13 @@ Tested via PostgreSQL `SET LOCAL ROLE` and JWT claims simulation (no temporary d
   - User A `INSERT` to `<userA>/test.jpg`: **ALLOWED**
   - User B `INSERT` to `<userA>/hack.jpg`: **BLOCKED (RLS violation)**
   - `anon` `SELECT` on `bucket_id = 'avatars'`: **0 rows returned**
+
+### Admin Artist Management & Rename/Merge RPC (2026-11-29)
+- Added nullable `public.artists.dominant_color` (`^#[0-9A-Fa-f]{6}$` CHECK) and `public.artists.bio` (`char_length(bio) <= 300` CHECK). No new table or storage permissions were opened; artist photos live in the existing private `songs` bucket under `artists/` (admin write RLS, authenticated signed-URL reads).
+- Added `public.admin_rename_or_merge_artist(p_old_name text, p_new_name text, p_merge boolean)` as `SECURITY DEFINER` with fixed `SET search_path = ''` (matching all other 8 `SECURITY DEFINER` functions, with every table/function reference fully schema-qualified: `public.*`, `pg_catalog.*`), `REVOKE ALL` from `PUBLIC, anon`, `GRANT EXECUTE` to `authenticated`, and an explicit `IF NOT public.is_admin() THEN RAISE EXCEPTION ... USING ERRCODE = '42501'` guard.
+- **Note on atomic source-row deletion:** Supabase MCP's interactive confirmation for `DELETE` is auto-cancelled in non-interactive clients, so the full single-transaction version including `DELETE FROM public.artists WHERE id = v_source.id;` is provided in `supabase/migrations/admin_rename_or_merge_artist_atomic.sql` for one-time execution in Supabase Dashboard SQL Editor.
+- Verified in `supabase/tests/rls_checks.sql` (transaction-rolled-back on `Bt_Lab`):
+  - `anon` `PERFORM public.admin_rename_or_merge_artist(...)`: **BLOCKED (`insufficient_privilege`)**
+  - Non-admin `authenticated` `PERFORM public.admin_rename_or_merge_artist(...)`: **BLOCKED (`42501` / Forbidden)**
+  - Non-admin `authenticated` `INSERT INTO public.artists`: **BLOCKED (RLS violation)**
+  - Admin `PERFORM public.admin_rename_or_merge_artist(...)`: **ALLOWED** (moves songs to target and fills missing target bio/image, rolled back)

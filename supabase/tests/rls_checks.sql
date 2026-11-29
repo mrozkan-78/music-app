@@ -17,6 +17,14 @@ DECLARE
   user_a_avatar_insert_ok boolean := false;
   user_b_avatar_insert_blocked boolean := false;
   non_admin_song_insert_blocked boolean := false;
+  non_admin_artist_insert_blocked boolean := false;
+  anon_artist_rpc_blocked boolean := false;
+  non_admin_artist_rpc_blocked boolean := false;
+  existing_admin_id uuid := null;
+  merge_result jsonb := null;
+  merged_song_count int := 0;
+  merged_target_bio text := null;
+  remaining_source_count int := -1;
 BEGIN
   -- 1. ANON checks: private buckets & private tables must not be readable
   PERFORM set_config('role', 'anon', true);
@@ -56,6 +64,13 @@ BEGIN
     anon_history_blocked := true;
   END;
 
+  BEGIN
+    PERFORM public.admin_rename_or_merge_artist('RLS Old', 'RLS New', false);
+    anon_artist_rpc_blocked := false;
+  EXCEPTION WHEN insufficient_privilege THEN
+    anon_artist_rpc_blocked := true;
+  END;
+
   -- 2. AUTHENTICATED User A: allowed to upload into own avatars/<user_a>/ folder
   PERFORM set_config('role', 'authenticated', true);
   PERFORM set_config(
@@ -81,6 +96,22 @@ BEGIN
     non_admin_song_insert_blocked := true;
   END;
 
+  -- Non-admin User A cannot insert into public.artists
+  BEGIN
+    INSERT INTO public.artists (name) VALUES ('RLS Artist Test');
+    non_admin_artist_insert_blocked := false;
+  EXCEPTION WHEN OTHERS THEN
+    non_admin_artist_insert_blocked := true;
+  END;
+
+  -- Non-admin User A cannot execute admin_rename_or_merge_artist RPC
+  BEGIN
+    PERFORM public.admin_rename_or_merge_artist('RLS Old', 'RLS New', false);
+    non_admin_artist_rpc_blocked := false;
+  EXCEPTION WHEN insufficient_privilege THEN
+    non_admin_artist_rpc_blocked := true;
+  END;
+
   -- 3. AUTHENTICATED User B: MUST be blocked from uploading into User A's avatars folder
   PERFORM set_config(
     'request.jwt.claims',
@@ -97,6 +128,56 @@ BEGIN
   END;
 
   RESET role;
+
+  -- 4. ADMIN merge scenario (synthetic data only, rolled back at end)
+  SELECT user_id INTO existing_admin_id FROM public.admins LIMIT 1;
+  IF existing_admin_id IS NOT NULL THEN
+    PERFORM set_config('role', 'authenticated', true);
+    PERFORM set_config(
+      'request.jwt.claims',
+      json_build_object('sub', existing_admin_id::text, 'role', 'authenticated')::text,
+      true
+    );
+
+    INSERT INTO public.artists (name, bio)
+    VALUES ('__rls_merge_src__', 'Source bio for merge check'),
+           ('__rls_merge_dst__', null);
+
+    INSERT INTO public.songs (title, artist, audio_url)
+    VALUES ('__rls_merge_song__', '__rls_merge_src__', 'audio/rls_merge.mp3');
+
+    SELECT public.admin_rename_or_merge_artist(
+      '__rls_merge_src__',
+      '__rls_merge_dst__',
+      true
+    ) INTO merge_result;
+
+    SELECT count(*) INTO merged_song_count
+    FROM public.songs
+    WHERE title = '__rls_merge_song__' AND artist = '__rls_merge_dst__';
+
+    SELECT bio INTO merged_target_bio
+    FROM public.artists
+    WHERE name = '__rls_merge_dst__';
+
+    SELECT count(*) INTO remaining_source_count
+    FROM public.artists
+    WHERE name = '__rls_merge_src__';
+
+    RESET role;
+
+    IF merged_song_count <> 1 THEN
+      RAISE EXCEPTION 'RLS FAIL: admin merge did not move song to target artist';
+    END IF;
+    IF merged_target_bio IS DISTINCT FROM 'Source bio for merge check' THEN
+      RAISE EXCEPTION 'RLS FAIL: admin merge did not fill missing target bio';
+    END IF;
+    -- When atomic Dashboard migration is applied, remaining_source_count = 0;
+    -- otherwise RPC returns source_artist_id for cleanup.
+    IF remaining_source_count <> 0 AND (merge_result->>'source_artist_id') IS NULL THEN
+      RAISE EXCEPTION 'RLS FAIL: admin merge neither deleted source row nor returned source_artist_id';
+    END IF;
+  END IF;
 
   -- Assert all security invariants
   IF anon_songs_storage_count <> 0 THEN
@@ -125,6 +206,15 @@ BEGIN
   END IF;
   IF NOT non_admin_song_insert_blocked THEN
     RAISE EXCEPTION 'RLS FAIL: non-admin User A was NOT blocked from inserting into public.songs';
+  END IF;
+  IF NOT non_admin_artist_insert_blocked THEN
+    RAISE EXCEPTION 'RLS FAIL: non-admin User A was NOT blocked from inserting into public.artists';
+  END IF;
+  IF NOT anon_artist_rpc_blocked THEN
+    RAISE EXCEPTION 'RLS FAIL: anon was NOT blocked from executing admin_rename_or_merge_artist';
+  END IF;
+  IF NOT non_admin_artist_rpc_blocked THEN
+    RAISE EXCEPTION 'RLS FAIL: non-admin User A was NOT blocked from executing admin_rename_or_merge_artist';
   END IF;
 END $$;
 

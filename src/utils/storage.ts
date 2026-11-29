@@ -70,7 +70,7 @@ export function sanitizeStorageFilename(
  * Builds a collision-resistant storage path inside the `songs` bucket.
  */
 export function buildUniqueStoragePath(
-  folder: 'audio' | 'covers',
+  folder: 'audio' | 'covers' | 'artists',
   rawName: string,
   fallbackExt: string
 ): string {
